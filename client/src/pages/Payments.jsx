@@ -357,8 +357,8 @@ export default function Payments() {
               type="button"
               onClick={() => { setDirectionFilter(f.key); setPayPage(1); }}
               className={`px-3 py-1.5 rounded-xl font-semibold transition-colors cursor-pointer flex items-center space-x-1.5 ${directionFilter === f.key
-                  ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                 }`}
             >
               <span>{f.label}</span>
@@ -502,8 +502,8 @@ export default function Payments() {
 
                     <td className="py-3.5 px-4">
                       <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border ${p.direction === 'in'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border-rose-200'
                         }`}>
                         {p.kind?.replace('_', ' ')}
                       </span>
@@ -527,8 +527,8 @@ export default function Payments() {
 
                     <td className="py-3.5 px-4 text-center">
                       <span className={`text-[10px] font-bold uppercase px-2.5 py-1 rounded-full border ${p.status === 'voided' || p.status === 'failed'
-                          ? 'bg-rose-50 text-rose-700 border-rose-200'
-                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         }`}>
                         {p.status}
                       </span>
@@ -873,8 +873,8 @@ export default function Payments() {
 
               {countedCash !== '' && (
                 <div className={`p-2.5 rounded-lg text-xs font-semibold ${Number(countedCash) === (cashPreview?.expectedCash || 0)
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-slate-100 text-slate-700 border border-slate-300'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-700 border border-slate-300'
                   }`}>
                   Difference (Overage/Shortage): ₹{(Number(countedCash) - (cashPreview?.expectedCash || 0)).toFixed(2)}
                 </div>

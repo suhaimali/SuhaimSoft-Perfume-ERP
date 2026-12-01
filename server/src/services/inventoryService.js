@@ -5,6 +5,7 @@ import { createNotification } from './notificationService.js';
 export async function adjustStock({
   variantId,
   warehouseId,
+  stockLevelId = null,
   quantity, // positive for stock IN, negative for stock OUT
   type,
   reason,
@@ -38,10 +39,27 @@ export async function adjustStock({
     );
   }
 
-  // Deductions across batches (FEFO/FIFO) when no explicit batchNo is given
+  // Deductions across batches (FEFO/FIFO) when no explicit batchNo or stockLevelId is given
   const batchChanges = [];
 
-  if (numericQty < 0 && !batchNo) {
+  if (stockLevelId) {
+    const exactLevel = await StockLevel.findById(stockLevelId).session(session);
+    if (!exactLevel) {
+      throw ApiError.notFound('Stock level record not found');
+    }
+    const newLocationQty = (exactLevel.quantity || 0) + numericQty;
+    if (newLocationQty < 0 && !allowNegative) {
+      throw ApiError.badRequest(
+        `Insufficient stock in ${warehouse.name} for SKU ${variant.sku}. Available: ${exactLevel.quantity}, Requested: ${Math.abs(numericQty)}`
+      );
+    }
+    exactLevel.quantity = newLocationQty;
+    if (expiryDate && !exactLevel.expiryDate) {
+      exactLevel.expiryDate = expiryDate;
+    }
+    await exactLevel.save({ session });
+    batchChanges.push({ stockLevel: exactLevel, delta: numericQty });
+  } else if (numericQty < 0 && !batchNo) {
     let remainingToDeduct = Math.abs(numericQty);
     const availableBatches = await StockLevel.find({
       variant: variantId,

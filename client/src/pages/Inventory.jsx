@@ -22,6 +22,7 @@ export default function Inventory() {
   const [stockLevels, setStockLevels] = useState([]);
   const [movements, setMovements] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [allVariants, setAllVariants] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -78,7 +79,7 @@ export default function Inventory() {
   const [deleteMovementItem, setDeleteMovementItem] = useState(null);
   const [deleteMovementLoading, setDeleteMovementLoading] = useState(false);
 
-  const applyInventoryData = useCallback((lvlRes, movRes, whRes) => {
+  const applyInventoryData = useCallback((lvlRes, movRes, whRes, prodRes) => {
     setStockLevels(lvlRes.data.data.items || []);
     setMovements(movRes.data.data.items || []);
     const whs = whRes.data.data.warehouses || [];
@@ -87,6 +88,26 @@ export default function Inventory() {
       ...prev,
       warehouseId: prev.warehouseId || whs[0]?._id || '',
     }));
+    if (prodRes?.status === 'fulfilled' && prodRes.value) {
+      const items = prodRes.value.data?.data?.items;
+      if (Array.isArray(items)) {
+        const flattened = items.flatMap((p) =>
+          (p.variants || []).map((v) => ({
+            ...v,
+            productName: p.name,
+            displayName: `${p.name} (${v.sku}) — ${v.sizeMl}ml ${v.concentration}`,
+          }))
+        );
+        setAllVariants(flattened);
+      } else {
+        const vars = (prodRes.value.data?.data?.variants || []).map((v) => ({
+          ...v,
+          productName: v.product?.name || 'Fragrance',
+          displayName: `${v.product?.name || 'Fragrance'} (${v.sku}) — ${v.sizeMl}ml ${v.concentration}`,
+        }));
+        setAllVariants(vars);
+      }
+    }
     setError(null);
   }, []);
 
@@ -94,12 +115,16 @@ export default function Inventory() {
     setLoading(true);
     setError(null);
     try {
-      const [lvlRes, movRes, whRes] = await Promise.all([
+      const canViewProducts = can('products:view');
+      const [lvlRes, movRes, whRes, prodRes] = await Promise.all([
         api.get('/inventory/levels?limit=200'),
         api.get('/inventory/movements?limit=200'),
         api.get('/warehouses'),
+        (canViewProducts ? api.get('/products?limit=200') : api.get('/products/search?q='))
+          .then((value) => ({ status: 'fulfilled', value }))
+          .catch(() => ({ status: 'rejected' })),
       ]);
-      applyInventoryData(lvlRes, movRes, whRes);
+      applyInventoryData(lvlRes, movRes, whRes, prodRes);
     } catch (err) {
       const msg = err.response?.data?.error?.message || 'Failed to load inventory records';
       setError(msg);
@@ -107,7 +132,7 @@ export default function Inventory() {
     } finally {
       setLoading(false);
     }
-  }, [applyInventoryData]);
+  }, [applyInventoryData, can]);
 
   useEffect(() => {
     let active = true;
@@ -115,12 +140,19 @@ export default function Inventory() {
 
     async function fetchInitial() {
       try {
-        const [lvlRes, movRes, whRes] = await Promise.all([
+        const canViewProducts = can('products:view');
+        const [lvlRes, movRes, whRes, prodRes] = await Promise.all([
           api.get('/inventory/levels?limit=200', { signal: controller.signal }),
           api.get('/inventory/movements?limit=200', { signal: controller.signal }),
           api.get('/warehouses', { signal: controller.signal }),
+          (canViewProducts
+            ? api.get('/products?limit=200', { signal: controller.signal })
+            : api.get('/products/search?q=', { signal: controller.signal })
+          )
+            .then((value) => ({ status: 'fulfilled', value }))
+            .catch(() => ({ status: 'rejected' })),
         ]);
-        if (active) applyInventoryData(lvlRes, movRes, whRes);
+        if (active) applyInventoryData(lvlRes, movRes, whRes, prodRes);
       } catch (err) {
         if (active && err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
           const msg = err.response?.data?.error?.message || 'Failed to load inventory records';
@@ -137,7 +169,7 @@ export default function Inventory() {
       active = false;
       controller.abort();
     };
-  }, [applyInventoryData]);
+  }, [applyInventoryData, can]);
 
   // Filtered Stock Levels
   const filteredLevels = useMemo(() => {
@@ -397,33 +429,29 @@ export default function Inventory() {
         <button
           type="button"
           onClick={() => setActiveTab('levels')}
-          className={`px-3 py-2 rounded-xl font-semibold transition-colors flex items-center space-x-1.5 cursor-pointer ${
-            activeTab === 'levels'
-              ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
+          className={`px-3 py-2 rounded-xl font-semibold transition-colors flex items-center space-x-1.5 cursor-pointer ${activeTab === 'levels'
+            ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-xs'
+            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
         >
           <Boxes className="w-3.5 h-3.5" />
           <span>Stock Levels</span>
-          <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
-            activeTab === 'levels' ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-600'
-          }`}>{stockLevels.length}</span>
+          <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${activeTab === 'levels' ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-600'
+            }`}>{stockLevels.length}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('ledger')}
-          className={`px-3 py-2 rounded-xl font-semibold transition-colors flex items-center space-x-1.5 cursor-pointer ${
-            activeTab === 'ledger'
-              ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
+          className={`px-3 py-2 rounded-xl font-semibold transition-colors flex items-center space-x-1.5 cursor-pointer ${activeTab === 'ledger'
+            ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-xs'
+            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
         >
           <History className="w-3.5 h-3.5" />
           <span>Movement Ledger</span>
-          <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
-            activeTab === 'ledger' ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-600'
-          }`}>{movements.length}</span>
+          <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${activeTab === 'ledger' ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-600'
+            }`}>{movements.length}</span>
         </button>
       </div>
 
@@ -541,14 +569,19 @@ export default function Inventory() {
                 className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-blue-600 cursor-pointer"
               >
                 <option value="">All Movement Types</option>
+                <option value="opening">Opening Stock</option>
+                <option value="purchase_receipt">Purchase Receipt</option>
+                <option value="purchase_return">Purchase Return</option>
                 <option value="sale">Sale</option>
-                <option value="purchase">Purchase Receipt</option>
-                <option value="return">Customer Return</option>
+                <option value="sale_return">Customer Return</option>
                 <option value="adjustment_in">Adjustment In</option>
                 <option value="adjustment_out">Adjustment Out</option>
                 <option value="damaged">Damaged</option>
                 <option value="leaked">Leaked</option>
                 <option value="lost">Lost</option>
+                <option value="expired">Expired</option>
+                <option value="transfer_in">Transfer In</option>
+                <option value="transfer_out">Transfer Out</option>
               </select>
             </div>
           </div>
@@ -821,6 +854,23 @@ export default function Inventory() {
             </div>
 
             <form onSubmit={handleEditSubmit} noValidate className="space-y-4 mt-4 text-xs">
+              {warehouses.length > 1 && (
+                <div>
+                  <label htmlFor="edit-stock-warehouse" className="block font-medium text-slate-700 mb-1">Warehouse</label>
+                  <select
+                    id="edit-stock-warehouse"
+                    name="warehouseId"
+                    value={editForm.warehouseId}
+                    onChange={(e) => setEditForm({ ...editForm, warehouseId: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
+                  >
+                    {warehouses.map((w) => (
+                      <option key={w._id} value={w._id}>{w.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label htmlFor="edit-stock-qty" className="block font-medium text-slate-700 mb-1">Available Quantity (Bottles) *</label>
                 <input
@@ -942,30 +992,68 @@ export default function Inventory() {
               </div>
 
               <div>
-                <label htmlFor="adjust-variant-id" className="block font-medium text-slate-700 mb-1">Product Variant &amp; Batch *</label>
+                <label htmlFor="adjust-variant-id" className="block font-medium text-slate-700 mb-1">Product Variant / Stock Batch *</label>
                 <select
                   id="adjust-variant-id"
                   name="levelId"
                   required
                   value={adjData.levelId}
                   onChange={(e) => {
-                    const lvl = adjustableLevels.find((l) => l._id === e.target.value);
-                    setAdjData({
-                      ...adjData,
-                      levelId: e.target.value,
-                      variantId: lvl?.variant?._id || '',
-                      batchNo: lvl?.batchNo || '',
-                    });
+                    const val = e.target.value;
+                    if (val.startsWith('variant:')) {
+                      const vid = val.slice('variant:'.length);
+                      setAdjData({
+                        ...adjData,
+                        levelId: val,
+                        variantId: vid,
+                        batchNo: '',
+                      });
+                    } else {
+                      const lvl = adjustableLevels.find((l) => l._id === val);
+                      setAdjData({
+                        ...adjData,
+                        levelId: val,
+                        variantId: lvl?.variant?._id || '',
+                        batchNo: lvl?.batchNo || '',
+                      });
+                    }
                   }}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
                 >
                   <option value="">Select Variant to Adjust</option>
-                  {adjustableLevels.map((lvl) => (
-                    <option key={lvl._id} value={lvl._id}>
-                      {lvl.variant?.product?.name} ({lvl.variant?.sku}) {lvl.batchNo ? `[${lvl.batchNo}]` : ''} — Stock: {lvl.quantity}
-                    </option>
-                  ))}
+                  {adjustableLevels.length > 0 && (
+                    <optgroup label="Existing Warehouse Stock Batches">
+                      {adjustableLevels.map((lvl) => (
+                        <option key={lvl._id} value={lvl._id}>
+                          {lvl.variant?.product?.name} ({lvl.variant?.sku}) {lvl.batchNo ? `[${lvl.batchNo}]` : ''} — Stock: {lvl.quantity}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {allVariants.length > 0 && (
+                    <optgroup label="All Catalog Fragrances (Add / New Batch)">
+                      {allVariants.map((v) => (
+                        <option key={`variant:${v._id}`} value={`variant:${v._id}`}>
+                          {v.displayName} — Total Stock: {v.currentStock ?? 0}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
+              </div>
+
+              <div>
+                <label htmlFor="adjust-batch" className="block font-medium text-slate-700 mb-1">Batch Number (Optional)</label>
+                <input
+                  id="adjust-batch"
+                  name="batchNo"
+                  type="text"
+                  autoComplete="off"
+                  value={adjData.batchNo}
+                  onChange={(e) => setAdjData({ ...adjData, batchNo: e.target.value })}
+                  placeholder="e.g. BATCH-2026-01 (leave blank for default)"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1059,18 +1147,42 @@ export default function Inventory() {
             </div>
 
             <form onSubmit={handleEditMovementSubmit} noValidate className="space-y-4 mt-4 text-xs">
-              <div>
-                <label htmlFor="edit-mov-batch" className="block font-medium text-slate-700 mb-1">Batch Number</label>
-                <input
-                  id="edit-mov-batch"
-                  name="batchNo"
-                  type="text"
-                  autoComplete="off"
-                  value={editMovementForm.batchNo}
-                  onChange={(e) => setEditMovementForm({ ...editMovementForm, batchNo: e.target.value })}
-                  placeholder="e.g. BATCH-2026-A"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="edit-mov-type" className="block font-medium text-slate-700 mb-1">Movement Type</label>
+                  <select
+                    id="edit-mov-type"
+                    name="type"
+                    value={editMovementForm.type}
+                    onChange={(e) => setEditMovementForm({ ...editMovementForm, type: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
+                  >
+                    <option value="opening">Opening Stock</option>
+                    <option value="purchase_receipt">Purchase Receipt</option>
+                    <option value="purchase_return">Purchase Return</option>
+                    <option value="sale">Sale</option>
+                    <option value="sale_return">Customer Return</option>
+                    <option value="adjustment_in">Adjustment In</option>
+                    <option value="adjustment_out">Adjustment Out</option>
+                    <option value="damaged">Damaged</option>
+                    <option value="leaked">Leaked</option>
+                    <option value="lost">Lost</option>
+                    <option value="expired">Expired</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="edit-mov-batch" className="block font-medium text-slate-700 mb-1">Batch Number</label>
+                  <input
+                    id="edit-mov-batch"
+                    name="batchNo"
+                    type="text"
+                    autoComplete="off"
+                    value={editMovementForm.batchNo}
+                    onChange={(e) => setEditMovementForm({ ...editMovementForm, batchNo: e.target.value })}
+                    placeholder="e.g. BATCH-2026-A"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
               </div>
 
               <div>

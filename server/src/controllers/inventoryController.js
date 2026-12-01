@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { StockLevel, InventoryTransaction, StockTransfer, ProductVariant } from '../models/index.js';
+import { MOVEMENT_TYPES } from '../models/Inventory.js';
 import { ApiError, asyncHandler } from '../utils/ApiError.js';
 import { parsePagination, paged, dateRange } from '../utils/helpers.js';
 import { adjustStock } from '../services/inventoryService.js';
@@ -196,8 +197,32 @@ export const updateStockLevel = asyncHandler(async (req, res) => {
     throw ApiError.notFound('Stock level record not found');
   }
 
+  const targetBatch = batchNo !== undefined ? String(batchNo || '').trim() : stockLevel.batchNo || '';
+  const targetWarehouse =
+    warehouseId && String(warehouseId) !== String(stockLevel.warehouse)
+      ? warehouseId
+      : stockLevel.warehouse;
+
+  // Prevent unique-index collision if batch or warehouse changed
+  if (
+    stockLevel.variant &&
+    (targetBatch !== (stockLevel.batchNo || '') || String(targetWarehouse) !== String(stockLevel.warehouse))
+  ) {
+    const duplicate = await StockLevel.findOne({
+      _id: { $ne: id },
+      variant: stockLevel.variant._id,
+      warehouse: targetWarehouse,
+      batchNo: targetBatch,
+    });
+    if (duplicate) {
+      throw ApiError.badRequest(
+        'A stock record for this perfume variant, warehouse, and batch already exists.'
+      );
+    }
+  }
+
   const oldQty = stockLevel.quantity;
-  const newQty = quantity != null && quantity !== '' ? Number(quantity) : oldQty;
+  const newQty = quantity != null && quantity !== '' ? Math.floor(Number(quantity)) : oldQty;
   if (!Number.isFinite(newQty) || newQty < 0) {
     throw ApiError.badRequest('Quantity must be a non-negative number');
   }
@@ -210,17 +235,18 @@ export const updateStockLevel = asyncHandler(async (req, res) => {
     await adjustStock({
       variantId: stockLevel.variant._id,
       warehouseId: stockLevel.warehouse,
+      stockLevelId: stockLevel._id,
       quantity: diff,
       type: diff > 0 ? 'adjustment_in' : 'adjustment_out',
       reason: `Direct stock level edit from ${oldQty} to ${newQty}`,
-      batchNo: stockLevel.batchNo,
+      batchNo: stockLevel.batchNo || '',
       user: req.user,
     });
   }
 
   // Apply metadata updates without overwriting the freshly adjusted quantity!
   const metaUpdate = {};
-  if (batchNo !== undefined) metaUpdate.batchNo = batchNo;
+  if (batchNo !== undefined) metaUpdate.batchNo = targetBatch;
   if (expiryDate !== undefined) metaUpdate.expiryDate = expiryDate ? new Date(expiryDate) : null;
   if (warehouseId && String(warehouseId) !== String(stockLevel.warehouse)) {
     metaUpdate.warehouse = warehouseId;
@@ -257,10 +283,11 @@ export const deleteStockLevel = asyncHandler(async (req, res) => {
     await adjustStock({
       variantId: stockLevel.variant._id,
       warehouseId: stockLevel.warehouse,
+      stockLevelId: stockLevel._id,
       quantity: -stockLevel.quantity,
       type: stockLevel.quantity > 0 ? 'adjustment_out' : 'adjustment_in',
       reason: `Stock level record deleted by user (${stockLevel.quantity} units cleared)`,
-      batchNo: stockLevel.batchNo,
+      batchNo: stockLevel.batchNo || '',
       user: req.user,
     });
   }
@@ -285,8 +312,11 @@ export const updateMovement = asyncHandler(async (req, res) => {
   const tx = await InventoryTransaction.findById(id);
   if (!tx) throw ApiError.notFound('Movement record not found');
 
-  if (reason !== undefined) tx.reason = reason;
-  if (batchNo !== undefined) tx.batchNo = batchNo;
+  if (type !== undefined && !MOVEMENT_TYPES.includes(type)) {
+    throw ApiError.badRequest(`Invalid movement type: ${type}`);
+  }
+  if (reason !== undefined) tx.reason = String(reason).trim();
+  if (batchNo !== undefined) tx.batchNo = String(batchNo).trim();
   if (expiryDate !== undefined) tx.expiryDate = expiryDate ? new Date(expiryDate) : null;
   if (type !== undefined) tx.type = type;
 

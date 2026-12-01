@@ -743,13 +743,12 @@ export default function Suppliers() {
                                 ₹{(po.grandTotal || 0).toLocaleString('en-IN')}
                               </td>
                               <td className="py-2.5 px-3 text-center">
-                                <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded border ${
-                                  po.status === 'received'
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : po.status === 'partially_received'
+                                <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded border ${po.status === 'received'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : po.status === 'partially_received'
                                     ? 'bg-blue-50 text-blue-700 border-blue-200'
                                     : 'bg-slate-100 text-slate-700 border-slate-200'
-                                }`}>
+                                  }`}>
                                   {po.status?.replace('_', ' ') || 'ordered'}
                                 </span>
                               </td>

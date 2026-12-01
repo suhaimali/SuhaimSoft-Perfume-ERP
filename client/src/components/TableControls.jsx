@@ -58,8 +58,8 @@ export function TablePagination({
   const showPager = rowsPerPage !== -1 && totalPages > 1;
   const visiblePages = showPager
     ? Array.from({ length: totalPages }, (_, i) => i + 1).filter(
-        (p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1
-      )
+      (p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1
+    )
     : [];
 
   const startRow = rowsPerPage === -1 ? 1 : (safePage - 1) * rowsPerPage + 1;
@@ -116,11 +116,10 @@ export function TablePagination({
                   type="button"
                   aria-label={`Go to page ${page}`}
                   onClick={() => onPageChange(page)}
-                  className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
-                    safePage === page
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${safePage === page
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
                 >
                   {page}
                 </button>

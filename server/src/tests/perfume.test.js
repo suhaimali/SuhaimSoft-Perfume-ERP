@@ -418,4 +418,81 @@ describe('SuhaimSoft Perfume ERP API Integration Tests', () => {
       .set('Authorization', `Bearer ${adminToken}`);
     expect(delDraftRes.status).toBe(200);
   });
+
+  it('14. Inventory exact-batch edit/delete, duplicate-batch guard, and movement type filtering', async () => {
+    const prodRes = await request(app)
+      .get('/api/v1/products/search?q=Aventus')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const variant = prodRes.body.data.variants[0];
+
+    // 1. Add stock to empty default batch ('') and to an explicit batch ('INV-BATCH-TEST')
+    const adj1 = await request(app)
+      .post('/api/v1/inventory/adjustments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        variantId: variant._id,
+        warehouseId: testWarehouseId,
+        batchNo: '',
+        quantity: 5,
+        type: 'adjustment_in',
+        reason: 'Add to default empty batch',
+      });
+    expect(adj1.status).toBe(201);
+    const defaultBatchId = adj1.body.data.stockLevel._id;
+
+    const adj2 = await request(app)
+      .post('/api/v1/inventory/adjustments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        variantId: variant._id,
+        warehouseId: testWarehouseId,
+        batchNo: 'INV-BATCH-TEST',
+        quantity: 7,
+        type: 'adjustment_in',
+        reason: 'Add to explicit batch',
+      });
+    expect(adj2.status).toBe(201);
+    const explicitBatchId = adj2.body.data.stockLevel._id;
+
+    // 2. Edit the empty-batch record DOWN from 5 -> 2 (must NOT touch INV-BATCH-TEST!)
+    const editDown = await request(app)
+      .put(`/api/v1/inventory/levels/${defaultBatchId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ quantity: 2, batchNo: '' });
+    expect(editDown.status).toBe(200);
+    expect(editDown.body.data.stockLevel.quantity).toBe(2);
+
+    // Confirm INV-BATCH-TEST still has 7 bottles untouched
+    const levelsRes = await request(app)
+      .get(`/api/v1/inventory/levels?variant=${variant._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    const explicitRow = levelsRes.body.data.items.find((l) => l._id === explicitBatchId);
+    expect(explicitRow.quantity).toBe(7);
+
+    // 3. Reject renaming default batch to colliding existing batch ('INV-BATCH-TEST')
+    const dupBatchRes = await request(app)
+      .put(`/api/v1/inventory/levels/${defaultBatchId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ quantity: 2, batchNo: 'INV-BATCH-TEST' });
+    expect(dupBatchRes.status).toBe(400);
+
+    // 4. Delete empty-batch record cleanly without affecting INV-BATCH-TEST
+    const delEmpty = await request(app)
+      .delete(`/api/v1/inventory/levels/${defaultBatchId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delEmpty.status).toBe(200);
+
+    const levelsAfter = await request(app)
+      .get(`/api/v1/inventory/levels?variant=${variant._id}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    const explicitAfter = levelsAfter.body.data.items.find((l) => l._id === explicitBatchId);
+    expect(explicitAfter.quantity).toBe(7);
+
+    // 5. Verify movement filtering by purchase_receipt returns received PO movements
+    const movRes = await request(app)
+      .get('/api/v1/inventory/movements?type=purchase_receipt')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(movRes.status).toBe(200);
+    expect(movRes.body.data.items.length).toBeGreaterThanOrEqual(1);
+  });
 });

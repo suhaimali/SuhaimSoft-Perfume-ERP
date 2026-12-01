@@ -27,7 +27,7 @@ All business data is stored persistently in **MongoDB** (no JSON file databases 
   - Automatically runs a **disk-persisted local MongoDB WiredTiger replica set** (`server/.mongodb-data/`) when `MONGODB_URI` is left blank in development so data persists across restarts with zero manual setup
 - **Authentication & Security**: JWT access/refresh tokens with token-version revocation, bcrypt password hashing, Helmet, CORS, rate limiting, and `express-mongo-sanitize`
 - **PDF Generation**: jsPDF + jsPDF-AutoTable (client) & PDFKit (server) for Tax Invoices and Payment Vouchers
-- **Linting & Testing**: Oxlint (0 errors, 0 warnings) & Vitest + Supertest integration test suite (13 end-to-end API tests)
+- **Linting & Testing**: Oxlint (0 errors, 0 warnings) & Vitest + Supertest integration test suite (14 end-to-end API tests)
 
 ---
 
@@ -164,7 +164,7 @@ SuhaimSoft Perfume ERP/
 | :--- | :--- |
 | `npm run dev` | Start backend API and Vite frontend concurrently |
 | `npm run build` | Build optimized production bundle (`client/dist`) |
-| `npm test` | Run all 13 backend Vitest + Supertest API integration tests |
+| `npm test` | Run all 14 backend Vitest + Supertest API integration tests |
 | `npm run seed` | Manually run the database seeder |
 | `npm --prefix client run lint` | Run Oxlint static analysis across frontend source |
 

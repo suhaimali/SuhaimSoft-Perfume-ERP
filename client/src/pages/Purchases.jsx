@@ -76,6 +76,7 @@ export default function Purchases() {
     orderDate: toDateInput(new Date()),
     expectedDate: '',
     supplierInvoiceNo: '',
+    supplierInvoiceDate: '',
     items: [{ variantId: '', quantity: 10, unitCost: 15000 }],
     additionalCosts: 0,
     notes: '',
@@ -215,12 +216,12 @@ export default function Purchases() {
 
   const isEditingLocked = Boolean(
     editingPO &&
-      (editingPO.status === 'received' ||
-        editingPO.status === 'partially_received' ||
-        editingPO.status === 'cancelled' ||
-        editingPO.status === 'returned' ||
-        (editingPO.receivedValue || 0) > 0 ||
-        (editingPO.receipts || []).length > 0)
+    (editingPO.status === 'received' ||
+      editingPO.status === 'partially_received' ||
+      editingPO.status === 'cancelled' ||
+      editingPO.status === 'returned' ||
+      (editingPO.receivedValue || 0) > 0 ||
+      (editingPO.receipts || []).length > 0)
   );
 
   const openCreateModal = () => {
@@ -231,6 +232,7 @@ export default function Purchases() {
       orderDate: toDateInput(new Date()),
       expectedDate: '',
       supplierInvoiceNo: '',
+      supplierInvoiceDate: '',
       items: [{ variantId: '', quantity: 10, unitCost: 15000 }],
       additionalCosts: 0,
       notes: '',
@@ -247,14 +249,16 @@ export default function Purchases() {
       orderDate: toDateInput(po.orderDate),
       expectedDate: toDateInput(po.expectedDate),
       supplierInvoiceNo: po.supplierInvoiceNo || '',
+      supplierInvoiceDate: toDateInput(po.supplierInvoiceDate),
       items:
         (po.items || []).length > 0
           ? po.items.map((it) => ({
-              variantId: getRefId(it.variant),
-              quantity: it.quantity ?? 1,
-              unitCost: it.unitCost ?? 0,
-              name: it.name || '',
-            }))
+            variantId: getRefId(it.variant),
+            quantity: it.quantity ?? 1,
+            unitCost: it.unitCost ?? 0,
+            taxRate: it.taxRate,
+            name: it.name || '',
+          }))
           : [{ variantId: '', quantity: 1, unitCost: 0 }],
       additionalCosts: po.additionalCosts ?? 0,
       notes: po.notes || '',
@@ -281,16 +285,25 @@ export default function Purchases() {
     }));
   };
 
-  const estimatedItemsSubtotal = useMemo(
-    () =>
-      poForm.items.reduce(
-        (sum, row) => sum + Math.max(0, Number(row.quantity) || 0) * Math.max(0, Number(row.unitCost) || 0),
-        0
-      ),
-    [poForm.items]
-  );
-
-  const estimatedTotal = estimatedItemsSubtotal + Math.max(0, Number(poForm.additionalCosts) || 0);
+  const { estimatedItemsSubtotal, estimatedTax, estimatedTotal } = useMemo(() => {
+    let sub = 0;
+    let tax = 0;
+    for (const row of poForm.items) {
+      const qty = Math.max(0, Number(row.quantity) || 0);
+      const cost = Math.max(0, Number(row.unitCost) || 0);
+      const lineBase = qty * cost;
+      const found = variants.find((v) => v._id === row.variantId);
+      const rate = row.taxRate != null ? Number(row.taxRate) : Number(found?.taxRate ?? 0);
+      sub += lineBase;
+      tax += Math.round(lineBase * (Math.max(0, rate) / 100) * 100) / 100;
+    }
+    const freight = Math.max(0, Number(poForm.additionalCosts) || 0);
+    return {
+      estimatedItemsSubtotal: Math.round(sub * 100) / 100,
+      estimatedTax: Math.round(tax * 100) / 100,
+      estimatedTotal: Math.round((sub + tax + freight) * 100) / 100,
+    };
+  }, [poForm.items, poForm.additionalCosts, variants]);
 
   const handleSavePO = async (e) => {
     e.preventDefault();
@@ -300,6 +313,7 @@ export default function Purchases() {
       try {
         await api.put(`/purchases/${editingPO._id}`, {
           supplierInvoiceNo: poForm.supplierInvoiceNo.trim(),
+          supplierInvoiceDate: poForm.supplierInvoiceDate || null,
           expectedDate: poForm.expectedDate || null,
           notes: poForm.notes.trim(),
         });
@@ -369,6 +383,7 @@ export default function Purchases() {
       orderDate: poForm.orderDate || undefined,
       expectedDate: poForm.expectedDate || null,
       supplierInvoiceNo: poForm.supplierInvoiceNo.trim(),
+      supplierInvoiceDate: poForm.supplierInvoiceDate || null,
       items: cleanItems,
       additionalCosts,
       notes: poForm.notes.trim(),
@@ -680,9 +695,8 @@ export default function Purchases() {
 
                       <td className="px-4 py-3.5 text-center">
                         <span
-                          className={`px-2.5 py-1 rounded-full text-[10px] uppercase font-bold border ${
-                            STATUS_STYLES[po.status] || STATUS_STYLES.draft
-                          }`}
+                          className={`px-2.5 py-1 rounded-full text-[10px] uppercase font-bold border ${STATUS_STYLES[po.status] || STATUS_STYLES.draft
+                            }`}
                         >
                           {(po.status || 'ordered').replace('_', ' ')}
                         </span>
@@ -772,9 +786,8 @@ export default function Purchases() {
                 <div className="flex items-center space-x-2">
                   <h3 className="text-base font-bold text-slate-900 font-mono">{viewingPO.number}</h3>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] uppercase font-bold border ${
-                      STATUS_STYLES[viewingPO.status] || STATUS_STYLES.draft
-                    }`}
+                    className={`px-2 py-0.5 rounded-full text-[10px] uppercase font-bold border ${STATUS_STYLES[viewingPO.status] || STATUS_STYLES.draft
+                      }`}
                   >
                     {(viewingPO.status || 'ordered').replace('_', ' ')}
                   </span>
@@ -805,6 +818,9 @@ export default function Purchases() {
               <div>
                 <span className="text-[10px] uppercase text-slate-500 font-semibold block">Supplier Invoice #</span>
                 <span className="font-semibold text-slate-900 font-mono">{viewingPO.supplierInvoiceNo || '—'}</span>
+                {viewingPO.supplierInvoiceDate && (
+                  <span className="block text-[10px] text-slate-500">{formatDate(viewingPO.supplierInvoiceDate)}</span>
+                )}
               </div>
               <div>
                 <span className="text-[10px] uppercase text-slate-500 font-semibold block">Payment Status</span>
@@ -1121,6 +1137,13 @@ export default function Purchases() {
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-500"
                   >
                     <option value="">Select Supplier</option>
+                    {editingPO &&
+                      poForm.supplierId &&
+                      !suppliers.some((s) => s._id === poForm.supplierId) && (
+                        <option value={poForm.supplierId}>
+                          {editingPO.supplier?.name || 'Current Supplier'}
+                        </option>
+                      )}
                     {suppliers.map((s) => (
                       <option key={s._id} value={s._id}>
                         {s.name} ({s.company || 'Distributor'})
@@ -1142,6 +1165,13 @@ export default function Purchases() {
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-500"
                   >
                     <option value="">Select Warehouse</option>
+                    {editingPO &&
+                      poForm.warehouseId &&
+                      !warehouses.some((w) => w._id === poForm.warehouseId) && (
+                        <option value={poForm.warehouseId}>
+                          {editingPO.warehouse?.name || 'Current Warehouse'}
+                        </option>
+                      )}
                     {warehouses.map((w) => (
                       <option key={w._id} value={w._id}>{w.name}</option>
                     ))}
@@ -1149,7 +1179,7 @@ export default function Purchases() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label htmlFor="po-supplier-invoice" className="block font-medium text-slate-700 mb-1">
                     Supplier Invoice #
@@ -1162,6 +1192,19 @@ export default function Purchases() {
                     value={poForm.supplierInvoiceNo}
                     onChange={(e) => setPoForm({ ...poForm, supplierInvoiceNo: e.target.value })}
                     placeholder="e.g. SUP-INV-204"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="po-supplier-invoice-date" className="block font-medium text-slate-700 mb-1">
+                    Invoice Date
+                  </label>
+                  <input
+                    id="po-supplier-invoice-date"
+                    name="supplierInvoiceDate"
+                    type="date"
+                    value={poForm.supplierInvoiceDate}
+                    onChange={(e) => setPoForm({ ...poForm, supplierInvoiceDate: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -1227,7 +1270,12 @@ export default function Purchases() {
                                 ...prev,
                                 items: prev.items.map((row, rowIdx) =>
                                   rowIdx === idx
-                                    ? { ...row, variantId: selectedId, unitCost: found ? found.purchaseCost : row.unitCost }
+                                    ? {
+                                      ...row,
+                                      variantId: selectedId,
+                                      unitCost: found ? found.purchaseCost : row.unitCost,
+                                      taxRate: found ? found.taxRate : row.taxRate,
+                                    }
                                     : row
                                 ),
                               }));
@@ -1235,6 +1283,9 @@ export default function Purchases() {
                             className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-900 text-xs focus:outline-none focus:border-blue-600"
                           >
                             <option value="">Select Variant</option>
+                            {item.variantId && !variants.some((v) => v._id === item.variantId) && (
+                              <option value={item.variantId}>{item.name || item.variantId}</option>
+                            )}
                             {variants.map((v) => (
                               <option key={v._id} value={v._id}>{v.displayName}</option>
                             ))}
@@ -1342,11 +1393,12 @@ export default function Purchases() {
               {!isEditingLocked && (
                 <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-600">
-                    Items Subtotal: <strong className="text-slate-900 font-mono">₹{estimatedItemsSubtotal.toLocaleString('en-IN')}</strong>
+                    Subtotal: <strong className="text-slate-900 font-mono">₹{estimatedItemsSubtotal.toLocaleString('en-IN')}</strong>
+                    {' '}+ Tax: <strong className="text-slate-900 font-mono">₹{estimatedTax.toLocaleString('en-IN')}</strong>
                     {' '}+ Freight: <strong className="text-slate-900 font-mono">₹{Math.max(0, Number(poForm.additionalCosts) || 0).toLocaleString('en-IN')}</strong>
                   </span>
                   <span className="font-bold text-blue-700 font-mono">
-                    Est. Base Total: ₹{estimatedTotal.toLocaleString('en-IN')}
+                    Grand Total: ₹{estimatedTotal.toLocaleString('en-IN')}
                   </span>
                 </div>
               )}
@@ -1369,8 +1421,8 @@ export default function Purchases() {
                       ? 'Saving...'
                       : 'Creating...'
                     : editingPO
-                    ? 'Save Changes'
-                    : 'Create Purchase Order'}
+                      ? 'Save Changes'
+                      : 'Create Purchase Order'}
                 </button>
               </div>
             </form>
@@ -1387,9 +1439,9 @@ export default function Purchases() {
         details={
           cancelTarget
             ? [
-                `Supplier: ${cancelTarget.supplier?.name || 'Supplier'}`,
-                `Value: ₹${(cancelTarget.grandTotal || 0).toLocaleString('en-IN')}`,
-              ]
+              `Supplier: ${cancelTarget.supplier?.name || 'Supplier'}`,
+              `Value: ₹${(cancelTarget.grandTotal || 0).toLocaleString('en-IN')}`,
+            ]
             : []
         }
         confirmLabel="Confirm Cancel"
@@ -1407,9 +1459,9 @@ export default function Purchases() {
         details={
           deleteTarget
             ? [
-                `Supplier: ${deleteTarget.supplier?.name || 'Supplier'}`,
-                `Value: ₹${(deleteTarget.grandTotal || 0).toLocaleString('en-IN')}`,
-              ]
+              `Supplier: ${deleteTarget.supplier?.name || 'Supplier'}`,
+              `Value: ₹${(deleteTarget.grandTotal || 0).toLocaleString('en-IN')}`,
+            ]
             : []
         }
         confirmLabel="Confirm Delete"
