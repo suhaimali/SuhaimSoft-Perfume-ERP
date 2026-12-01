@@ -61,7 +61,22 @@ export const createExpense = asyncHandler(async (req, res) => {
 
 export const updateExpense = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const expense = await Expense.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
+  const { date, category, amount, paymentMethod, reference, payee, description, attachment } = req.body;
+  const updateData = {};
+  if (date !== undefined) updateData.date = new Date(date);
+  if (category !== undefined) updateData.category = category;
+  if (amount !== undefined) {
+    const numAmt = Number(amount);
+    if (!Number.isFinite(numAmt) || numAmt <= 0) throw ApiError.badRequest('Expense amount must be greater than 0');
+    updateData.amount = numAmt;
+  }
+  if (paymentMethod !== undefined) updateData.paymentMethod = paymentMethod;
+  if (reference !== undefined) updateData.reference = reference;
+  if (payee !== undefined) updateData.payee = payee;
+  if (description !== undefined) updateData.description = description;
+  if (attachment !== undefined) updateData.attachment = attachment;
+
+  const expense = await Expense.findByIdAndUpdate(id, { $set: updateData }, { new: true, runValidators: true });
   if (!expense) throw ApiError.notFound('Expense not found');
 
   await logAudit({

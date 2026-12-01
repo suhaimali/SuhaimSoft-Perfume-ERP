@@ -13,15 +13,16 @@ export async function calculatePurchaseTotals(items, additionalCosts = 0) {
   const processedItems = [];
   for (const item of items) {
     const qty = Number(item.quantity) || 0;
-    const unitCost = Number(item.unitCost) || 0;
-    const lineDiscount = Number(item.discount) || 0;
-    const taxRate = Number(item.taxRate) || 0;
+    const unitCost = Math.max(0, Number(item.unitCost) || 0);
+    const grossLine = qty * unitCost;
+    const lineDiscount = Math.min(grossLine, Math.max(0, Number(item.discount) || 0));
+    const taxRate = Math.max(0, Number(item.taxRate) || 0);
 
-    const baseAmount = Math.max(0, (qty * unitCost) - lineDiscount);
+    const baseAmount = round2(Math.max(0, grossLine - lineDiscount));
     const taxAmount = round2(baseAmount * (taxRate / 100));
     const lineTotal = round2(baseAmount + taxAmount);
 
-    subtotal += (qty * unitCost);
+    subtotal += grossLine;
     discountTotal += lineDiscount;
     taxTotal += taxAmount;
 
@@ -77,8 +78,8 @@ export async function receivePurchaseItems({ purchaseId, itemsToReceive, user, n
       if (rec.expiryDate) line.expiryDate = rec.expiryDate;
 
       // Calculate value of this received quantity based on effective line unit cost
-      const effectiveUnitCost = line.lineTotal / line.quantity;
-      newlyReceivedValue += (qty * effectiveUnitCost);
+      const effectiveUnitCost = line.quantity > 0 ? line.lineTotal / line.quantity : line.unitCost;
+      newlyReceivedValue += qty * effectiveUnitCost;
 
       receiptItems.push({
         variant: line.variant,
@@ -88,7 +89,10 @@ export async function receivePurchaseItems({ purchaseId, itemsToReceive, user, n
         expiryDate: rec.expiryDate || line.expiryDate,
       });
 
-      // Adjust inventory - stock in!
+      // Adjust inventory - stock in with effective net unit cost!
+      const effectiveCostForAvg = line.quantity > 0 && line.taxableValue != null
+        ? round2(line.taxableValue / line.quantity)
+        : line.unitCost;
       await adjustStock({
         variantId: line.variant,
         warehouseId: purchase.warehouse,
@@ -97,7 +101,7 @@ export async function receivePurchaseItems({ purchaseId, itemsToReceive, user, n
         reason: `Goods receipt for PO ${purchase.number}`,
         batchNo: rec.batchNo || line.batchNo || '',
         expiryDate: rec.expiryDate || line.expiryDate,
-        unitCost: line.unitCost,
+        unitCost: effectiveCostForAvg,
         refModel: 'Purchase',
         refId: purchase._id,
         refNumber: purchase.number,
@@ -110,6 +114,7 @@ export async function receivePurchaseItems({ purchaseId, itemsToReceive, user, n
       throw ApiError.badRequest('No valid quantities received');
     }
 
+    const hadPreviousReceipts = (purchase.receipts || []).length > 0;
     purchase.receipts.push({
       date: new Date(),
       user: user?._id || user?.id,
@@ -121,9 +126,22 @@ export async function receivePurchaseItems({ purchaseId, itemsToReceive, user, n
     const allReceived = purchase.items.every((i) => i.receivedQty >= i.quantity);
     purchase.status = allReceived ? 'received' : 'partially_received';
 
-    // Update received value and supplier dues
+    // Include additionalCosts (freight/handling) once on first receipt
+    if (!hadPreviousReceipts && (purchase.additionalCosts || 0) > 0) {
+      newlyReceivedValue += purchase.additionalCosts;
+    }
+
+    // Update received value, supplier dues, and payment status
     purchase.receivedValue = round2((purchase.receivedValue || 0) + newlyReceivedValue);
-    purchase.balanceDue = round2(purchase.receivedValue - (purchase.paidAmount || 0));
+    const paid = purchase.paidAmount || 0;
+    purchase.balanceDue = round2(Math.max(0, purchase.receivedValue - paid));
+    if (purchase.receivedValue > 0 && purchase.balanceDue === 0) {
+      purchase.paymentStatus = 'paid';
+    } else if (paid > 0) {
+      purchase.paymentStatus = 'partial';
+    } else {
+      purchase.paymentStatus = 'unpaid';
+    }
 
     // Update supplier outstanding balance with the newly received goods value
     const supplier = await Supplier.findById(purchase.supplier).session(session);
@@ -135,12 +153,12 @@ export async function receivePurchaseItems({ purchaseId, itemsToReceive, user, n
 
     await purchase.save({ session });
     await session.commitTransaction();
-    session.endSession();
 
     return purchase;
   } catch (err) {
-    await session.abortTransaction();
-    session.endSession();
+    if (session.inTransaction()) await session.abortTransaction();
     throw err;
+  } finally {
+    await session.endSession();
   }
 }

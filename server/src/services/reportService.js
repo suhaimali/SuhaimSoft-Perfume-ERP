@@ -1,8 +1,21 @@
-import { Product, ProductVariant, Brand, Supplier, Customer, Sale, Purchase, Expense, InventoryTransaction, StockLevel } from '../models/index.js';
+import mongoose from 'mongoose';
+import { Product, ProductVariant, Brand, Supplier, Customer, Sale, Purchase, Expense, InventoryTransaction } from '../models/index.js';
 import { startOfDay, endOfDay, round2 } from '../utils/helpers.js';
 
+function toBranchObjectId(branchId) {
+  if (!branchId) return null;
+  if (branchId instanceof mongoose.Types.ObjectId) return branchId;
+  if (mongoose.Types.ObjectId.isValid(branchId)) {
+    return new mongoose.Types.ObjectId(branchId);
+  }
+  return null;
+}
+
+const netRevenueExpr = { $max: [0, { $subtract: ['$grandTotal', { $ifNull: ['$returnedValue', 0] }] }] };
+
 export async function getDashboardMetrics(branchId = null) {
-  const branchFilter = branchId ? { branch: branchId } : {};
+  const branchObjId = toBranchObjectId(branchId);
+  const branchFilter = branchObjId ? { branch: branchObjId } : {};
 
   const todayStart = startOfDay(new Date());
   const todayEnd = endOfDay(new Date());
@@ -43,7 +56,14 @@ export async function getDashboardMetrics(branchId = null) {
         $group: {
           _id: null,
           totalQty: { $sum: '$currentStock' },
-          totalValuationCost: { $sum: { $multiply: ['$currentStock', { $ifNull: ['$avgCost', '$purchaseCost'] }] } },
+          totalValuationCost: {
+            $sum: {
+              $multiply: [
+                '$currentStock',
+                { $cond: [{ $gt: ['$avgCost', 0] }, '$avgCost', { $ifNull: ['$purchaseCost', 0] }] },
+              ],
+            },
+          },
           totalValuationRetail: { $sum: { $multiply: ['$currentStock', '$retailPrice'] } },
         },
       },
@@ -68,7 +88,7 @@ export async function getDashboardMetrics(branchId = null) {
         $group: {
           _id: null,
           count: { $sum: 1 },
-          revenue: { $sum: '$grandTotal' },
+          revenue: { $sum: netRevenueExpr },
           cogs: { $sum: '$cogsTotal' },
           received: { $sum: '$paidAmount' },
         },
@@ -82,7 +102,7 @@ export async function getDashboardMetrics(branchId = null) {
         $group: {
           _id: null,
           count: { $sum: 1 },
-          revenue: { $sum: '$grandTotal' },
+          revenue: { $sum: netRevenueExpr },
           cogs: { $sum: '$cogsTotal' },
           received: { $sum: '$paidAmount' },
         },
@@ -128,7 +148,7 @@ export async function getDashboardMetrics(branchId = null) {
       .populate('supplier', 'name')
       .lean(),
 
-    // Recent 5 stock movements
+    // Recent 6 stock movements
     InventoryTransaction.find(branchFilter)
       .sort({ createdAt: -1 })
       .limit(6)
@@ -146,28 +166,42 @@ export async function getDashboardMetrics(branchId = null) {
   // Calculate gross profit for month
   const monthGrossProfit = round2(month.revenue - month.cogs);
 
-  // Top 5 Best-Selling perfumes this month
+  // Top 5 Best-Selling perfumes this month (net of returned quantities)
   const bestSellers = await Sale.aggregate([
     { $match: { ...branchFilter, saleDate: { $gte: monthStart }, status: { $ne: 'cancelled' } } },
     { $unwind: '$items' },
+    {
+      $addFields: {
+        netQty: { $max: [0, { $subtract: ['$items.quantity', { $ifNull: ['$items.returnedQty', 0] }] }] },
+      },
+    },
+    { $match: { netQty: { $gt: 0 } } },
     {
       $group: {
         _id: '$items.variant',
         name: { $first: '$items.name' },
         sku: { $first: '$items.sku' },
-        quantitySold: { $sum: '$items.quantity' },
-        revenue: { $sum: '$items.lineTotal' },
+        quantitySold: { $sum: '$netQty' },
+        revenue: {
+          $sum: {
+            $cond: [
+              { $gt: ['$items.quantity', 0] },
+              { $multiply: [{ $divide: ['$items.lineTotal', '$items.quantity'] }, '$netQty'] },
+              0,
+            ],
+          },
+        },
       },
     },
     { $sort: { quantitySold: -1 } },
     { $limit: 5 },
   ]);
 
-  // Last 6 months revenue trend
+  // Last 6 months revenue trend (setDate(1) BEFORE setMonth to prevent 29th-31st month rollover)
   const sixMonthsAgo = new Date();
-  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
   sixMonthsAgo.setDate(1);
   sixMonthsAgo.setHours(0, 0, 0, 0);
+  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
 
   const monthlyTrend = await Sale.aggregate([
     { $match: { ...branchFilter, saleDate: { $gte: sixMonthsAgo }, status: { $ne: 'cancelled' } } },
@@ -177,7 +211,7 @@ export async function getDashboardMetrics(branchId = null) {
           year: { $year: '$saleDate' },
           month: { $month: '$saleDate' },
         },
-        sales: { $sum: '$grandTotal' },
+        sales: { $sum: netRevenueExpr },
         cogs: { $sum: '$cogsTotal' },
         count: { $sum: 1 },
       },
@@ -223,7 +257,7 @@ export async function getDashboardMetrics(branchId = null) {
       receivables: round2(receivablesAgg[0]?.totalDue || 0),
       payables: round2(payablesAgg[0]?.totalDue || 0),
     },
-    bestSellers,
+    bestSellers: bestSellers.map((b) => ({ ...b, revenue: round2(b.revenue) })),
     monthlyTrend: formattedTrend,
     recentSales,
     recentPurchases,
@@ -231,29 +265,44 @@ export async function getDashboardMetrics(branchId = null) {
   };
 }
 
-export async function getSalesReport({ from, to, branchId, groupBy = 'day' }) {
+export async function getSalesReport({ from, to, branchId }) {
+  const branchObjId = toBranchObjectId(branchId);
   const match = { status: { $ne: 'cancelled' } };
-  if (branchId) match.branch = branchId;
+  if (branchObjId) match.branch = branchObjId;
   if (from || to) {
-    match.saleDate = {};
-    if (from) match.saleDate.$gte = startOfDay(new Date(from));
-    if (to) match.saleDate.$lte = endOfDay(new Date(to));
+    const range = {};
+    if (from) {
+      const d = new Date(from);
+      if (!Number.isNaN(d.getTime())) range.$gte = startOfDay(d);
+    }
+    if (to) {
+      const d = new Date(to);
+      if (!Number.isNaN(d.getTime())) range.$lte = endOfDay(d);
+    }
+    if (Object.keys(range).length) match.saleDate = range;
   }
 
   const sales = await Sale.find(match).sort({ saleDate: -1 }).populate('customer cashier branch');
   const totals = sales.reduce(
     (acc, s) => {
-      acc.totalSales += s.grandTotal;
-      acc.totalTax += s.taxTotal;
-      acc.totalDiscount += (s.itemDiscountTotal + s.cartDiscount + s.couponDiscount + s.loyaltyDiscount);
-      acc.totalPaid += s.paidAmount;
-      acc.totalBalance += s.balanceDue;
-      acc.totalCogs += s.cogsTotal;
+      const netSale = Math.max(0, (s.grandTotal || 0) - (s.returnedValue || 0));
+      acc.totalSales += netSale;
+      acc.totalTax += s.taxTotal || 0;
+      acc.totalDiscount += (s.itemDiscountTotal || 0) + (s.cartDiscount || 0) + (s.couponDiscount || 0) + (s.loyaltyDiscount || 0);
+      acc.totalPaid += s.paidAmount || 0;
+      acc.totalBalance += s.balanceDue || 0;
+      acc.totalCogs += s.cogsTotal || 0;
       return acc;
     },
     { totalSales: 0, totalTax: 0, totalDiscount: 0, totalPaid: 0, totalBalance: 0, totalCogs: 0 }
   );
 
+  totals.totalSales = round2(totals.totalSales);
+  totals.totalTax = round2(totals.totalTax);
+  totals.totalDiscount = round2(totals.totalDiscount);
+  totals.totalPaid = round2(totals.totalPaid);
+  totals.totalBalance = round2(totals.totalBalance);
+  totals.totalCogs = round2(totals.totalCogs);
   totals.grossProfit = round2(totals.totalSales - totals.totalCogs);
   totals.count = sales.length;
 
@@ -261,17 +310,24 @@ export async function getSalesReport({ from, to, branchId, groupBy = 'day' }) {
 }
 
 export async function getProfitLossReport({ from, to, branchId }) {
+  const branchObjId = toBranchObjectId(branchId);
   const dateFilter = {};
-  if (from) dateFilter.$gte = startOfDay(new Date(from));
-  if (to) dateFilter.$lte = endOfDay(new Date(to));
+  if (from) {
+    const d = new Date(from);
+    if (!Number.isNaN(d.getTime())) dateFilter.$gte = startOfDay(d);
+  }
+  if (to) {
+    const d = new Date(to);
+    if (!Number.isNaN(d.getTime())) dateFilter.$lte = endOfDay(d);
+  }
 
   const saleMatch = { status: { $ne: 'cancelled' } };
   const expMatch = { isArchived: false };
-  if (branchId) {
-    saleMatch.branch = branchId;
-    expMatch.branch = branchId;
+  if (branchObjId) {
+    saleMatch.branch = branchObjId;
+    expMatch.branch = branchObjId;
   }
-  if (from || to) {
+  if (Object.keys(dateFilter).length) {
     saleMatch.saleDate = dateFilter;
     expMatch.date = dateFilter;
   }
@@ -282,7 +338,7 @@ export async function getProfitLossReport({ from, to, branchId }) {
       {
         $group: {
           _id: null,
-          totalRevenue: { $sum: '$grandTotal' },
+          totalRevenue: { $sum: netRevenueExpr },
           totalCogs: { $sum: '$cogsTotal' },
           totalTax: { $sum: '$taxTotal' },
           totalDiscounts: { $sum: { $add: ['$itemDiscountTotal', '$cartDiscount', '$couponDiscount', '$loyaltyDiscount'] } },

@@ -1,43 +1,43 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   UserCheck,
   Plus,
-  Phone,
-  Mail,
-  Building,
-  Briefcase,
   X,
   DollarSign,
-  CreditCard,
   History,
   Search,
-  Filter,
   Edit2,
-  Calendar,
   Wallet,
   ArrowDownLeft,
-  ArrowUpRight,
-  MoreVertical,
   Trash2,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '../utils/toast';
 import api from '../services/api';
+import { useAuth } from '../contexts/useAuth';
+import ConfirmModal from '../components/ConfirmModal';
 
-export default function Employees() {
-  const [employees, setEmployees] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [selectedDept, setSelectedDept] = useState('');
+const DEPARTMENTS = [
+  'Retail Sales',
+  'Atelier & Blending',
+  'Warehouse & Inventory',
+  'Management',
+];
 
-  // Modals
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [payModalEmp, setPayModalEmp] = useState(null);
-  const [borrowModalEmp, setBorrowModalEmp] = useState(null);
-  const [historyModalEmp, setHistoryModalEmp] = useState(null);
-  const [editModalEmp, setEditModalEmp] = useState(null);
+function getTodayLocal() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
-  // Forms
-  const [addForm, setAddForm] = useState({
+function getCurrentMonthLabel() {
+  return new Date().toLocaleString('default', { month: 'long', year: 'numeric' });
+}
+
+function buildSalaryReference(employeeCode) {
+  return `SAL-${employeeCode || 'EMP'}-${new Date().getMonth() + 1}`;
+}
+
+function createInitialAddForm() {
+  return {
     name: '',
     jobTitle: 'Sales Associate & Fragrance Advisor',
     department: 'Retail Sales',
@@ -46,10 +46,12 @@ export default function Employees() {
     salary: 25000,
     bankAccount: '',
     notes: '',
-  });
+  };
+}
 
-  const [payForm, setPayForm] = useState({
-    month: new Date().toLocaleString('default', { month: 'long', year: 'numeric' }),
+function createInitialPayForm() {
+  return {
+    month: getCurrentMonthLabel(),
     baseSalary: 0,
     advanceDeduction: 0,
     bonus: 0,
@@ -57,38 +59,99 @@ export default function Employees() {
     reference: '',
     notes: '',
     recordAsExpense: true,
-  });
+  };
+}
 
-  const [borrowForm, setBorrowForm] = useState({
+function createInitialBorrowForm() {
+  return {
     amount: '',
-    date: new Date().toISOString().slice(0, 10),
-    reason: '',
+    date: getTodayLocal(),
+    reason: 'Personal Emergency Advance',
     paymentMethod: 'cash',
     notes: '',
-  });
+  };
+}
 
+export default function Employees() {
+  const { can } = useAuth();
+  const [employees, setEmployees] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [search, setSearch] = useState('');
+  const [selectedDept, setSelectedDept] = useState('');
+
+  // Modals
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [payModalEmp, setPayModalEmp] = useState(null);
+  const [borrowModalEmp, setBorrowModalEmp] = useState(null);
+  const [historyModalEmp, setHistoryModalEmp] = useState(null);
+  const [editingEmp, setEditingEmp] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+
+  // Forms
+  const [addForm, setAddForm] = useState(createInitialAddForm);
+  const [payForm, setPayForm] = useState(createInitialPayForm);
+  const [borrowForm, setBorrowForm] = useState(createInitialBorrowForm);
+  const [editForm, setEditForm] = useState({
+    name: '',
+    jobTitle: '',
+    department: 'Retail Sales',
+    phone: '',
+    email: '',
+    salary: 0,
+    bankAccount: '',
+    status: 'active',
+  });
   const [submitting, setSubmitting] = useState(false);
 
-  const loadData = () => {
+  const reloadData = useCallback(async () => {
     setLoading(true);
-    api.get('/employees?limit=100')
-      .then((eRes) => {
-        setEmployees(eRes.data.data.items || []);
-      })
-      .catch((err) => {
-        console.error(err);
-        toast.error('Failed to load employee records');
-      })
-      .finally(() => setLoading(false));
-  };
+    setError(null);
+    try {
+      const eRes = await api.get('/employees?limit=100');
+      setEmployees(eRes.data.data.items || []);
+    } catch (err) {
+      const msg = err.response?.data?.error?.message || 'Failed to load employee records';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    const controller = new AbortController();
+
+    async function fetchEmployees() {
+      try {
+        const eRes = await api.get('/employees?limit=100', { signal: controller.signal });
+        if (active) {
+          setEmployees(eRes.data.data.items || []);
+          setError(null);
+        }
+      } catch (err) {
+        if (active && err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          const msg = err.response?.data?.error?.message || 'Failed to load employee records';
+          setError(msg);
+          toast.error(msg);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    fetchEmployees();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
 
   const filteredEmployees = useMemo(() => {
     return employees.filter((emp) => {
-      const q = search.toLowerCase();
+      const q = search.toLowerCase().trim();
       const matchSearch =
         !q ||
         emp.name?.toLowerCase().includes(q) ||
@@ -100,29 +163,51 @@ export default function Employees() {
     });
   }, [employees, search, selectedDept]);
 
-  const totalMonthlyPayroll = employees.reduce((acc, emp) => acc + (Number(emp.salary) || 0), 0);
-  const totalActiveAdvance = employees.reduce((acc, emp) => acc + (Number(emp.advanceBalance) || 0), 0);
+  const activeEmployees = useMemo(
+    () => employees.filter((emp) => emp.status !== 'resigned'),
+    [employees]
+  );
+  const totalMonthlyPayroll = useMemo(
+    () => activeEmployees.reduce((acc, emp) => acc + (Number(emp.salary) || 0), 0),
+    [activeEmployees]
+  );
+  const totalActiveAdvance = useMemo(
+    () => employees.reduce((acc, emp) => acc + (Number(emp.advanceBalance) || 0), 0),
+    [employees]
+  );
 
   // 1. Create Employee
+  const closeAddModal = () => {
+    setShowAddModal(false);
+    setAddForm(createInitialAddForm());
+  };
+
   const handleCreate = async (e) => {
     e.preventDefault();
+    if (!addForm.name.trim() || !addForm.jobTitle.trim()) {
+      toast.error('Staff name and job title are required.');
+      return;
+    }
+    const salary = Number(addForm.salary);
+    if (!Number.isFinite(salary) || salary < 0) {
+      toast.error('Base monthly salary cannot be negative.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await api.post('/employees', addForm);
-      toast.success(`Employee profile created for ${addForm.name}`);
-      setShowAddModal(false);
-      setAddForm({
-        name: '',
-        jobTitle: 'Sales Associate & Fragrance Advisor',
-        department: 'Retail Sales',
-        phone: '',
-        email: '',
-        branch: '',
-        salary: 25000,
-        bankAccount: '',
-        notes: '',
+      await api.post('/employees', {
+        ...addForm,
+        name: addForm.name.trim(),
+        jobTitle: addForm.jobTitle.trim(),
+        phone: addForm.phone.trim(),
+        email: addForm.email.trim(),
+        bankAccount: addForm.bankAccount.trim(),
+        salary,
       });
-      loadData();
+      toast.success(`Employee profile created for ${addForm.name.trim()}`);
+      closeAddModal();
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to create employee profile');
     } finally {
@@ -130,18 +215,18 @@ export default function Employees() {
     }
   };
 
-  // 2. Open Pay Modal
+  // 2. Pay Salary
   const openPayModal = (emp) => {
     setPayModalEmp(emp);
     const base = Number(emp.salary) || 0;
     const maxAdv = Number(emp.advanceBalance) || 0;
     setPayForm({
-      month: new Date().toLocaleString('default', { month: 'long', year: 'numeric' }),
+      month: getCurrentMonthLabel(),
       baseSalary: base,
       advanceDeduction: maxAdv > 0 ? Math.min(5000, maxAdv) : 0,
       bonus: 0,
       paymentMethod: 'bank',
-      reference: `SAL-${emp.employeeCode || 'EMP'}-${new Date().getMonth() + 1}`,
+      reference: buildSalaryReference(emp.employeeCode),
       notes: 'Monthly showroom compensation',
       recordAsExpense: true,
     });
@@ -150,12 +235,34 @@ export default function Employees() {
   const handlePaySalary = async (e) => {
     e.preventDefault();
     if (!payModalEmp) return;
+    if (!payForm.month.trim()) {
+      toast.error('Salary month is required.');
+      return;
+    }
+    const base = Number(payForm.baseSalary);
+    const ded = Number(payForm.advanceDeduction) || 0;
+    const bonus = Number(payForm.bonus) || 0;
+    if (base < 0 || ded < 0 || bonus < 0) {
+      toast.error('Salary, deduction, and bonus values cannot be negative.');
+      return;
+    }
+    if (ded > (payModalEmp.advanceBalance || 0)) {
+      toast.error('Advance deduction exceeds outstanding advance balance.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const res = await api.post(`/employees/${payModalEmp._id}/payout`, payForm);
+      const res = await api.post(`/employees/${payModalEmp._id}/payout`, {
+        ...payForm,
+        month: payForm.month.trim(),
+        baseSalary: base,
+        advanceDeduction: ded,
+        bonus,
+      });
       toast.success(res.data.message || `Salary paid to ${payModalEmp.name}`);
       setPayModalEmp(null);
-      loadData();
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to process salary payout');
     } finally {
@@ -163,12 +270,12 @@ export default function Employees() {
     }
   };
 
-  // 3. Open Borrow Modal
+  // 3. Record Borrow / Advance
   const openBorrowModal = (emp) => {
     setBorrowModalEmp(emp);
     setBorrowForm({
       amount: '',
-      date: new Date().toISOString().slice(0, 10),
+      date: getTodayLocal(),
       reason: 'Personal Emergency Advance',
       paymentMethod: 'cash',
       notes: '',
@@ -178,12 +285,27 @@ export default function Employees() {
   const handleRecordBorrow = async (e) => {
     e.preventDefault();
     if (!borrowModalEmp) return;
+    const amount = Number(borrowForm.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error('Advance amount must be greater than zero.');
+      return;
+    }
+    if (!borrowForm.reason.trim()) {
+      toast.error('Reason for advance is required.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const res = await api.post(`/employees/${borrowModalEmp._id}/borrow`, borrowForm);
+      const res = await api.post(`/employees/${borrowModalEmp._id}/borrow`, {
+        ...borrowForm,
+        amount,
+        reason: borrowForm.reason.trim(),
+        notes: borrowForm.notes.trim(),
+      });
       toast.success(res.data.message || `Advance recorded for ${borrowModalEmp.name}`);
       setBorrowModalEmp(null);
-      loadData();
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to record advance');
     } finally {
@@ -191,20 +313,49 @@ export default function Employees() {
     }
   };
 
-  // 4. Open Edit Modal
+  // 4. Edit Employee (clean decoupled state)
   const openEditModal = (emp) => {
-    setEditModalEmp(emp);
+    setEditingEmp(emp);
+    setEditForm({
+      name: emp.name || '',
+      jobTitle: emp.jobTitle || '',
+      department: emp.department || 'Retail Sales',
+      phone: emp.phone || '',
+      email: emp.email || '',
+      salary: Number(emp.salary) || 0,
+      bankAccount: emp.bankAccount || '',
+      status: emp.status || 'active',
+    });
   };
 
   const handleUpdateEmployee = async (e) => {
     e.preventDefault();
-    if (!editModalEmp) return;
+    if (!editingEmp) return;
+    if (!editForm.name.trim()) {
+      toast.error('Staff name is required.');
+      return;
+    }
+    const salary = Number(editForm.salary);
+    if (!Number.isFinite(salary) || salary < 0) {
+      toast.error('Base monthly salary cannot be negative.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await api.put(`/employees/${editModalEmp._id}`, editModalEmp);
-      toast.success(`Updated profile for ${editModalEmp.name}`);
-      setEditModalEmp(null);
-      loadData();
+      await api.put(`/employees/${editingEmp._id}`, {
+        name: editForm.name.trim(),
+        jobTitle: editForm.jobTitle.trim(),
+        department: editForm.department,
+        phone: editForm.phone.trim(),
+        email: editForm.email.trim(),
+        salary,
+        bankAccount: editForm.bankAccount.trim(),
+        status: editForm.status,
+      });
+      toast.success(`Updated profile for ${editForm.name.trim()}`);
+      setEditingEmp(null);
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to update employee');
     } finally {
@@ -212,16 +363,18 @@ export default function Employees() {
     }
   };
 
-  const handleDeleteEmployee = async (id, name) => {
-    if (!window.confirm(`Are you sure you want to delete employee record for "${name}"?`)) {
-      return;
-    }
+  const handleDeleteConfirm = async () => {
+    if (!deleteTarget) return;
+    setDeleteLoading(true);
     try {
-      await api.delete(`/employees/${id}`);
-      toast.success(`Employee "${name}" deleted`);
-      loadData();
+      await api.delete(`/employees/${deleteTarget._id}`);
+      toast.success(`Employee "${deleteTarget.name}" deleted`);
+      setDeleteTarget(null);
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to delete employee');
+    } finally {
+      setDeleteLoading(false);
     }
   };
 
@@ -231,9 +384,9 @@ export default function Employees() {
   );
 
   return (
-    <div className="space-y-5">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
         <div>
           <h1 className="text-xl md:text-2xl font-bold text-slate-900 tracking-tight">
             Staff Salary & Payroll Management
@@ -243,22 +396,27 @@ export default function Employees() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add New Staff</span>
-        </button>
+        {can('employees:create') && (
+          <button
+            type="button"
+            onClick={() => {
+              closeAddModal();
+              setShowAddModal(true);
+            }}
+            className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add New Staff</span>
+          </button>
+        )}
       </div>
 
-      {/* Summary KPI Strip (Clean, Simple, Professional) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/* Summary KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs flex items-center justify-between">
           <div>
-            <span className="text-[11px] font-semibold text-slate-500 uppercase">Total Employees</span>
-            <p className="text-xl font-bold text-slate-900 mt-0.5">{employees.length} Staff Members</p>
+            <span className="text-[11px] font-semibold text-slate-500 uppercase">Active Staff</span>
+            <p className="text-xl font-bold text-slate-900 mt-0.5">{activeEmployees.length} Members</p>
           </div>
           <div className="p-2.5 rounded-lg bg-blue-50 text-blue-600">
             <UserCheck className="w-5 h-5" />
@@ -277,8 +435,8 @@ export default function Employees() {
 
         <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs flex items-center justify-between">
           <div>
-            <span className="text-[11px] font-semibold text-slate-500 uppercase">Total Advance Borrowed</span>
-            <p className="text-xl font-bold text-slate-900 mt-0.5">₹{totalActiveAdvance.toLocaleString('en-IN')}</p>
+            <span className="text-[11px] font-semibold text-slate-500 uppercase">Outstanding Advances</span>
+            <p className="text-xl font-bold text-indigo-700 mt-0.5">₹{totalActiveAdvance.toLocaleString('en-IN')}</p>
           </div>
           <div className="p-2.5 rounded-lg bg-indigo-50 text-indigo-600">
             <ArrowDownLeft className="w-5 h-5" />
@@ -286,53 +444,52 @@ export default function Employees() {
         </div>
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="p-3 bg-white border border-slate-200 rounded-xl shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
-        <div className="relative w-full md:w-80">
-          <label htmlFor="staff-search-input" className="sr-only">Search staff</label>
-          <Search className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
+      {/* Search & Department Filter */}
+      <div className="flex flex-col sm:flex-row gap-2.5">
+        <div className="relative flex-1">
+          <label htmlFor="emp-search-input" className="sr-only">Search staff</label>
+          <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
           <input
-            id="staff-search-input"
+            id="emp-search-input"
             name="search"
             type="text"
             autoComplete="off"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search staff by name, code, phone..."
-            className="w-full pl-9 pr-3.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+            placeholder="Search by employee name, code, phone, or department..."
+            className="w-full pl-9 pr-4 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          <label htmlFor="staff-dept-select" className="sr-only">Filter by department</label>
+        <div className="w-full sm:w-52">
           <select
-            id="staff-dept-select"
+            id="emp-dept-filter"
             name="department"
+            aria-label="Filter by department"
             value={selectedDept}
             onChange={(e) => setSelectedDept(e.target.value)}
-            className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+            className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-blue-600"
           >
             <option value="">All Departments</option>
-            <option value="Retail Sales">Retail Sales</option>
-            <option value="Atelier & Blending">Atelier & Blending</option>
-            <option value="Warehouse & Inventory">Warehouse & Inventory</option>
-            <option value="Management">Management</option>
+            {DEPARTMENTS.map((d) => (
+              <option key={d} value={d}>{d}</option>
+            ))}
           </select>
         </div>
       </div>
 
-      {/* SIMPLE DATA TABLE FOR STAFF SALARY & PAYROLL */}
+      {/* Staff Directory Table */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
-          <table aria-label="Staff Salary and Payroll Management Table" className="w-full text-left text-xs text-slate-700">
-            <caption className="sr-only">Staff Directory and Payroll Table</caption>
+          <table aria-label="Employee Payroll and Directory Table" className="w-full text-left text-xs text-slate-700">
+            <caption className="sr-only">Staff Payroll Directory</caption>
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase text-[10px] tracking-wider">
               <tr>
                 <th scope="col" className="py-3 px-4">Code</th>
-                <th scope="col" className="py-3 px-4">Staff Name & Contact</th>
-                <th scope="col" className="py-3 px-4">Role / Department</th>
+                <th scope="col" className="py-3 px-4">Staff Member</th>
+                <th scope="col" className="py-3 px-4">Role & Department</th>
                 <th scope="col" className="py-3 px-4 text-right">Base Salary</th>
-                <th scope="col" className="py-3 px-4 text-right">Advance Borrowed</th>
+                <th scope="col" className="py-3 px-4 text-right">Advance Balance</th>
                 <th scope="col" className="py-3 px-4 text-center">Status</th>
                 <th scope="col" className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -341,41 +498,52 @@ export default function Employees() {
               {loading ? (
                 <tr>
                   <td colSpan="7" className="py-12 text-center text-slate-400">
+                    <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
                     Loading staff directory...
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan="7" className="py-12 text-center space-y-2">
+                    <p className="text-xs font-semibold text-rose-600">{error}</p>
+                    <button
+                      type="button"
+                      onClick={reloadData}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#0F172A] text-white cursor-pointer"
+                    >
+                      Retry
+                    </button>
                   </td>
                 </tr>
               ) : filteredEmployees.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="py-12 text-center text-slate-400">
-                    No staff records found. Click "+ Add New Staff" above.
+                  <td colSpan="7" className="py-14 text-center">
+                    <UserCheck className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                    <p className="font-semibold text-slate-700">No Staff Records Found</p>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {search || selectedDept ? 'Try clearing your search or department filter.' : 'Click "Add New Staff" above to onboard an employee.'}
+                    </p>
                   </td>
                 </tr>
               ) : (
                 filteredEmployees.map((emp) => (
                   <tr key={emp._id} className="hover:bg-slate-50/80 transition-colors">
-                    {/* Code */}
-                    <td className="py-3.5 px-4 font-mono font-bold text-slate-600">
-                      {emp.employeeCode}
-                    </td>
+                    <td className="py-3.5 px-4 font-mono font-bold text-slate-600">{emp.employeeCode}</td>
 
-                    {/* Staff Name & Phone */}
                     <td className="py-3.5 px-4">
                       <div className="font-bold text-slate-900">{emp.name}</div>
                       <div className="text-[11px] text-slate-500 font-mono">{emp.phone || emp.email || '—'}</div>
                     </td>
 
-                    {/* Designation & Dept */}
                     <td className="py-3.5 px-4">
                       <div className="font-medium text-slate-800">{emp.jobTitle}</div>
                       <div className="text-[10px] text-slate-500">{emp.department}</div>
                     </td>
 
-                    {/* Base Salary */}
                     <td className="py-3.5 px-4 text-right font-bold text-slate-900">
                       ₹{(Number(emp.salary) || 0).toLocaleString('en-IN')}
                     </td>
 
-                    {/* Advance Balance */}
                     <td className="py-3.5 px-4 text-right">
                       {emp.advanceBalance > 0 ? (
                         <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
@@ -386,40 +554,44 @@ export default function Employees() {
                       )}
                     </td>
 
-                    {/* Status */}
                     <td className="py-3.5 px-4 text-center">
-                      <span className="px-2 py-0.5 text-[10px] font-bold rounded uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {emp.status}
+                      <span className={`px-2 py-0.5 text-[10px] font-bold rounded uppercase border ${emp.status === 'active'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : emp.status === 'on_leave'
+                          ? 'bg-amber-50 text-amber-700 border-amber-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}>
+                        {emp.status?.replace('_', ' ')}
                       </span>
                     </td>
 
-                    {/* Actions */}
                     <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
-                      {/* Pay Salary button */}
-                      <button
-                        type="button"
-                        aria-label={`Process monthly salary for ${emp.name}`}
-                        onClick={() => openPayModal(emp)}
-                        title="Process Monthly Salary"
-                        className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs inline-flex items-center space-x-1"
-                      >
-                        <DollarSign className="w-3 h-3" />
-                        <span>Pay</span>
-                      </button>
+                      {can('employees:edit') && emp.status !== 'resigned' && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label={`Process monthly salary for ${emp.name}`}
+                            onClick={() => openPayModal(emp)}
+                            title="Process Monthly Salary"
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs inline-flex items-center space-x-1"
+                          >
+                            <DollarSign className="w-3 h-3" />
+                            <span>Pay</span>
+                          </button>
 
-                      {/* Borrow / Advance button */}
-                      <button
-                        type="button"
-                        aria-label={`Record advance loan for ${emp.name}`}
-                        onClick={() => openBorrowModal(emp)}
-                        title="Record Advance Loan"
-                        className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 cursor-pointer shadow-xs inline-flex items-center space-x-1"
-                      >
-                        <ArrowDownLeft className="w-3 h-3 text-indigo-600" />
-                        <span>Advance</span>
-                      </button>
+                          <button
+                            type="button"
+                            aria-label={`Record advance loan for ${emp.name}`}
+                            onClick={() => openBorrowModal(emp)}
+                            title="Record Advance Loan"
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 cursor-pointer shadow-xs inline-flex items-center space-x-1"
+                          >
+                            <ArrowDownLeft className="w-3 h-3 text-indigo-600" />
+                            <span>Advance</span>
+                          </button>
+                        </>
+                      )}
 
-                      {/* Audit History button */}
                       <button
                         type="button"
                         aria-label={`View borrow and payroll history for ${emp.name}`}
@@ -430,27 +602,29 @@ export default function Employees() {
                         <History className="w-3.5 h-3.5" />
                       </button>
 
-                      {/* Edit Profile button */}
-                      <button
-                        type="button"
-                        aria-label={`Edit staff profile for ${emp.name}`}
-                        onClick={() => openEditModal(emp)}
-                        title="Edit Staff Info"
-                        className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
+                      {can('employees:edit') && (
+                        <button
+                          type="button"
+                          aria-label={`Edit staff profile for ${emp.name}`}
+                          onClick={() => openEditModal(emp)}
+                          title="Edit Staff Info"
+                          className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
-                      {/* Delete Staff button */}
-                      <button
-                        type="button"
-                        aria-label={`Delete staff member ${emp.name}`}
-                        onClick={() => handleDeleteEmployee(emp._id, emp.name)}
-                        title="Delete Staff Member"
-                        className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {can('employees:delete') && (
+                        <button
+                          type="button"
+                          aria-label={`Delete staff member ${emp.name}`}
+                          onClick={() => setDeleteTarget(emp)}
+                          title="Delete Staff Member"
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -466,7 +640,7 @@ export default function Employees() {
           <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <h3 className="text-base font-bold text-slate-900">Add New Staff Member</h3>
-              <button type="button" aria-label="Close add staff modal" onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-700">
+              <button type="button" aria-label="Close add staff modal" onClick={closeAddModal} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -510,10 +684,9 @@ export default function Employees() {
                     onChange={(e) => setAddForm({ ...addForm, department: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
                   >
-                    <option value="Retail Sales">Retail Sales</option>
-                    <option value="Atelier & Blending">Atelier & Blending</option>
-                    <option value="Warehouse & Inventory">Warehouse & Inventory</option>
-                    <option value="Management">Management</option>
+                    {DEPARTMENTS.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -565,7 +738,7 @@ export default function Employees() {
               <div className="flex justify-end space-x-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
+                  onClick={closeAddModal}
                   className="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
@@ -573,7 +746,7 @@ export default function Employees() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  className="px-5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
                   {submitting ? 'Saving...' : 'Save Profile'}
                 </button>
@@ -645,7 +818,7 @@ export default function Employees() {
                     min="0"
                     autoComplete="off"
                     value={payForm.baseSalary}
-                    onChange={(e) => setPayForm({ ...payForm, baseSalary: Number(e.target.value) })}
+                    onChange={(e) => setPayForm({ ...payForm, baseSalary: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
@@ -664,7 +837,7 @@ export default function Employees() {
                     max={payModalEmp.advanceBalance || 0}
                     autoComplete="off"
                     value={payForm.advanceDeduction}
-                    onChange={(e) => setPayForm({ ...payForm, advanceDeduction: Number(e.target.value) })}
+                    onChange={(e) => setPayForm({ ...payForm, advanceDeduction: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 focus:outline-none focus:border-indigo-600"
                   />
                 </div>
@@ -677,7 +850,7 @@ export default function Employees() {
                     min="0"
                     autoComplete="off"
                     value={payForm.bonus}
-                    onChange={(e) => setPayForm({ ...payForm, bonus: Number(e.target.value) })}
+                    onChange={(e) => setPayForm({ ...payForm, bonus: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
@@ -687,7 +860,7 @@ export default function Employees() {
               <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between">
                 <div>
                   <span className="text-[11px] font-bold text-emerald-800 uppercase block">Net Payout Amount</span>
-                  <span className="text-[10px] text-emerald-600">Base Salary - Advance Deduction + Bonus</span>
+                  <span className="text-[10px] text-emerald-600">Base Salary &ndash; Advance Deduction + Bonus</span>
                 </div>
                 <span className="text-2xl font-bold text-emerald-700">
                   ₹{netPayable.toLocaleString('en-IN')}
@@ -748,7 +921,7 @@ export default function Employees() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer"
+                  className="px-5 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
                   {submitting ? 'Processing...' : `Disburse ₹${netPayable.toLocaleString('en-IN')}`}
                 </button>
@@ -785,7 +958,7 @@ export default function Employees() {
                   name="amount"
                   type="number"
                   required
-                  min="100"
+                  min="1"
                   autoComplete="off"
                   value={borrowForm.amount}
                   onChange={(e) => setBorrowForm({ ...borrowForm, amount: e.target.value })}
@@ -796,7 +969,7 @@ export default function Employees() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="borrow-emp-date" className="block font-semibold text-slate-700 mb-1">Date</label>
+                  <label htmlFor="borrow-emp-date" className="block font-semibold text-slate-700 mb-1">Date *</label>
                   <input
                     id="borrow-emp-date"
                     name="date"
@@ -825,7 +998,7 @@ export default function Employees() {
               </div>
 
               <div>
-                <label htmlFor="borrow-emp-reason" className="block font-semibold text-slate-700 mb-1">Reason for Advance</label>
+                <label htmlFor="borrow-emp-reason" className="block font-semibold text-slate-700 mb-1">Reason for Advance *</label>
                 <input
                   id="borrow-emp-reason"
                   name="reason"
@@ -863,7 +1036,7 @@ export default function Employees() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  className="px-5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
                   {submitting ? 'Saving...' : 'Authorize Advance'}
                 </button>
@@ -881,7 +1054,8 @@ export default function Employees() {
               <div>
                 <h3 className="text-base font-bold text-slate-900">Borrow & Payroll Audit History</h3>
                 <p className="text-xs text-slate-500">
-                  {historyModalEmp.name} &bull; Code: {historyModalEmp.employeeCode} &bull; Outstanding Advance: <strong className="text-slate-900">₹{historyModalEmp.advanceBalance || 0}</strong>
+                  {historyModalEmp.name} &bull; Code: {historyModalEmp.employeeCode} &bull; Outstanding Advance:{' '}
+                  <strong className="text-slate-900">₹{historyModalEmp.advanceBalance || 0}</strong>
                 </p>
               </div>
               <button type="button" aria-label="Close audit history modal" onClick={() => setHistoryModalEmp(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
@@ -889,7 +1063,6 @@ export default function Employees() {
               </button>
             </div>
 
-            {/* Advance Borrow Ledger */}
             <div>
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 mb-2 flex items-center space-x-1.5">
                 <ArrowDownLeft className="w-3.5 h-3.5 text-indigo-600" />
@@ -907,14 +1080,15 @@ export default function Employees() {
                       <div>
                         <div className="flex items-center space-x-2">
                           <span className="font-bold text-slate-900">₹{item.amount?.toLocaleString('en-IN')}</span>
-                          <span className={`text-[9px] uppercase px-1.5 py-0.5 rounded font-bold ${
-                            item.status === 'settled' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-700 border border-slate-200'
-                          }`}>
+                          <span className={`text-[9px] uppercase px-1.5 py-0.5 rounded font-bold ${item.status === 'settled' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-700 border border-slate-200'
+                            }`}>
                             {item.status}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600 mt-0.5">{item.reason}</p>
-                        <p className="text-[10px] text-slate-400 font-mono">{new Date(item.date).toLocaleDateString()} &bull; Disbursed via {item.paymentMethod}</p>
+                        <p className="text-[10px] text-slate-400 font-mono">
+                          {new Date(item.date).toLocaleDateString()} &bull; Disbursed via {item.paymentMethod}
+                        </p>
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] text-slate-500 block">Settled:</span>
@@ -926,7 +1100,6 @@ export default function Employees() {
               )}
             </div>
 
-            {/* Disbursed Payroll History */}
             <div>
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 mb-2 flex items-center space-x-1.5">
                 <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
@@ -974,12 +1147,12 @@ export default function Employees() {
       )}
 
       {/* 5. EDIT STAFF MODAL */}
-      {editModalEmp && (
+      {editingEmp && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <h3 className="text-base font-bold text-slate-900">Edit Staff Profile</h3>
-              <button type="button" aria-label="Close edit staff modal" onClick={() => setEditModalEmp(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+              <button type="button" aria-label="Close edit staff modal" onClick={() => setEditingEmp(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -993,8 +1166,8 @@ export default function Employees() {
                   type="text"
                   required
                   autoComplete="name"
-                  value={editModalEmp.name}
-                  onChange={(e) => setEditModalEmp({ ...editModalEmp, name: e.target.value })}
+                  value={editForm.name}
+                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -1007,22 +1180,24 @@ export default function Employees() {
                     name="jobTitle"
                     type="text"
                     autoComplete="organization-title"
-                    value={editModalEmp.jobTitle}
-                    onChange={(e) => setEditModalEmp({ ...editModalEmp, jobTitle: e.target.value })}
+                    value={editForm.jobTitle}
+                    onChange={(e) => setEditForm({ ...editForm, jobTitle: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 </div>
                 <div>
                   <label htmlFor="edit-emp-dept" className="block font-semibold text-slate-700 mb-1">Department</label>
-                  <input
+                  <select
                     id="edit-emp-dept"
                     name="department"
-                    type="text"
-                    autoComplete="off"
-                    value={editModalEmp.department}
-                    onChange={(e) => setEditModalEmp({ ...editModalEmp, department: e.target.value })}
+                    value={editForm.department}
+                    onChange={(e) => setEditForm({ ...editForm, department: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
-                  />
+                  >
+                    {DEPARTMENTS.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -1034,8 +1209,8 @@ export default function Employees() {
                     name="phone"
                     type="tel"
                     autoComplete="tel"
-                    value={editModalEmp.phone}
-                    onChange={(e) => setEditModalEmp({ ...editModalEmp, phone: e.target.value })}
+                    value={editForm.phone}
+                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -1045,18 +1220,48 @@ export default function Employees() {
                     id="edit-emp-salary"
                     name="salary"
                     type="number"
+                    min="0"
                     autoComplete="off"
-                    value={editModalEmp.salary}
-                    onChange={(e) => setEditModalEmp({ ...editModalEmp, salary: Number(e.target.value) })}
+                    value={editForm.salary}
+                    onChange={(e) => setEditForm({ ...editForm, salary: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 focus:outline-none focus:border-blue-600"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="edit-emp-bank" className="block font-semibold text-slate-700 mb-1">Bank Account / IFSC</label>
+                  <input
+                    id="edit-emp-bank"
+                    name="bankAccount"
+                    type="text"
+                    autoComplete="off"
+                    value={editForm.bankAccount}
+                    onChange={(e) => setEditForm({ ...editForm, bankAccount: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-emp-status" className="block font-semibold text-slate-700 mb-1">Employment Status</label>
+                  <select
+                    id="edit-emp-status"
+                    name="status"
+                    value={editForm.status}
+                    onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
+                  >
+                    <option value="active">Active</option>
+                    <option value="on_leave">On Leave</option>
+                    <option value="resigned">Resigned</option>
+                  </select>
                 </div>
               </div>
 
               <div className="flex justify-end space-x-2 pt-3 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setEditModalEmp(null)}
+                  onClick={() => setEditingEmp(null)}
                   className="px-4 py-2 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
@@ -1064,7 +1269,7 @@ export default function Employees() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  className="px-5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
                   {submitting ? 'Saving...' : 'Save Profile Changes'}
                 </button>
@@ -1073,6 +1278,22 @@ export default function Employees() {
           </div>
         </div>
       )}
+
+      {/* Delete Staff Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Delete Staff Record?"
+        subtitle="Remove this employee profile from active payroll."
+        message={deleteTarget ? `${deleteTarget.name} (${deleteTarget.employeeCode})` : ''}
+        details={deleteTarget ? [
+          `Role: ${deleteTarget.jobTitle} — ${deleteTarget.department}`,
+          `Outstanding Advance: ₹${(deleteTarget.advanceBalance || 0).toLocaleString('en-IN')}`,
+        ] : []}
+        confirmLabel="Confirm Delete"
+        loading={deleteLoading}
+        onConfirm={handleDeleteConfirm}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

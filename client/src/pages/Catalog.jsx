@@ -1,72 +1,140 @@
-import React, { useState, useEffect } from 'react';
-import { Layers, Plus, Package, Globe, Tag, X, Check, Edit2, Trash2 } from 'lucide-react';
-import { toast } from 'sonner';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Tag, Plus, X, Check, Edit2, Trash2 } from 'lucide-react';
+import { toast } from '../utils/toast';
 import api from '../services/api';
+import { useAuth } from '../contexts/useAuth';
+import ConfirmModal from '../components/ConfirmModal';
 
 export default function Catalog() {
+  const { can } = useAuth();
   const [activeTab, setActiveTab] = useState('brands');
   const [brands, setBrands] = useState([]);
   const [families, setFamilies] = useState([]);
   const [concentrations, setConcentrations] = useState([]);
   const [sizes, setSizes] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   // Add Modal State
   const [showAddModal, setShowAddModal] = useState(false);
+  const [createSaving, setCreateSaving] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newCountry, setNewCountry] = useState('');
 
   // Edit Modal State
   const [editingItem, setEditingItem] = useState(null);
+  const [editSaving, setEditSaving] = useState(false);
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editCountry, setEditCountry] = useState('');
 
-  const loadData = () => {
+  // Delete Modal State
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+
+  const reloadData = useCallback(async () => {
     setLoading(true);
-    Promise.all([
-      api.get('/brands?limit=100'),
-      api.get('/categories?type=fragrance_family'),
-      api.get('/categories?type=concentration'),
-      api.get('/categories?type=bottle_size'),
-    ])
-      .then(([bRes, fRes, cRes, sRes]) => {
-        setBrands(bRes.data.data.items || []);
-        setFamilies(fRes.data.data.categories || []);
-        setConcentrations(cRes.data.data.categories || []);
-        setSizes(sRes.data.data.categories || []);
-      })
-      .catch(() => toast.error('Failed to load fragrance taxonomy'))
-      .finally(() => setLoading(false));
-  };
+    setError(null);
+    try {
+      const [bRes, fRes, cRes, sRes] = await Promise.all([
+        api.get('/brands?limit=100'),
+        api.get('/categories?type=fragrance_family&limit=100'),
+        api.get('/categories?type=concentration&limit=100'),
+        api.get('/categories?type=bottle_size&limit=100'),
+      ]);
+      setBrands(bRes.data.data.items || []);
+      setFamilies(fRes.data.data.categories || []);
+      setConcentrations(cRes.data.data.categories || []);
+      setSizes(sRes.data.data.categories || []);
+    } catch (err) {
+      const msg = err.response?.data?.error?.message || 'Failed to load fragrance taxonomy';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    const controller = new AbortController();
+
+    async function fetchInitial() {
+      try {
+        const [bRes, fRes, cRes, sRes] = await Promise.all([
+          api.get('/brands?limit=100', { signal: controller.signal }),
+          api.get('/categories?type=fragrance_family&limit=100', { signal: controller.signal }),
+          api.get('/categories?type=concentration&limit=100', { signal: controller.signal }),
+          api.get('/categories?type=bottle_size&limit=100', { signal: controller.signal }),
+        ]);
+        if (active) {
+          setBrands(bRes.data.data.items || []);
+          setFamilies(fRes.data.data.categories || []);
+          setConcentrations(cRes.data.data.categories || []);
+          setSizes(sRes.data.data.categories || []);
+          setError(null);
+        }
+      } catch (err) {
+        if (active && err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          const msg = err.response?.data?.error?.message || 'Failed to load fragrance taxonomy';
+          setError(msg);
+          toast.error(msg);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    fetchInitial();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
+
+  const closeAddModal = () => {
+    setShowAddModal(false);
+    setNewName('');
+    setNewDesc('');
+    setNewCountry('');
+  };
 
   const handleCreate = async (e) => {
     e.preventDefault();
+    if (!newName.trim()) {
+      toast.error('Please enter a name.');
+      return;
+    }
+
+    setCreateSaving(true);
     try {
       if (activeTab === 'brands') {
-        await api.post('/brands', { name: newName, description: newDesc, country: newCountry });
-        toast.success(`Brand "${newName}" added`);
+        await api.post('/brands', {
+          name: newName.trim(),
+          description: newDesc.trim(),
+          country: newCountry.trim(),
+        });
+        toast.success(`Brand "${newName.trim()}" added`);
       } else {
         const typeMap = {
           families: 'fragrance_family',
           concentrations: 'concentration',
           sizes: 'bottle_size',
         };
-        await api.post('/categories', { name: newName, description: newDesc, type: typeMap[activeTab] });
-        toast.success(`Attribute "${newName}" added`);
+        await api.post('/categories', {
+          name: newName.trim(),
+          description: newDesc.trim(),
+          type: typeMap[activeTab],
+        });
+        toast.success(`Attribute "${newName.trim()}" added`);
       }
-      setShowAddModal(false);
-      setNewName('');
-      setNewDesc('');
-      setNewCountry('');
-      loadData();
+      closeAddModal();
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to save item');
+    } finally {
+      setCreateSaving(false);
     }
   };
 
@@ -80,66 +148,81 @@ export default function Catalog() {
   const handleUpdate = async (e) => {
     e.preventDefault();
     if (!editingItem) return;
+    if (!editName.trim()) {
+      toast.error('Please enter a name.');
+      return;
+    }
+
+    setEditSaving(true);
     try {
       if (activeTab === 'brands') {
         await api.put(`/brands/${editingItem._id}`, {
-          name: editName,
-          description: editDesc,
-          country: editCountry,
+          name: editName.trim(),
+          description: editDesc.trim(),
+          country: editCountry.trim(),
         });
-        toast.success(`Brand updated`);
+        toast.success('Brand updated');
       } else {
         await api.put(`/categories/${editingItem._id}`, {
-          name: editName,
-          description: editDesc,
+          name: editName.trim(),
+          description: editDesc.trim(),
         });
-        toast.success(`Attribute updated`);
+        toast.success('Attribute updated');
       }
       setEditingItem(null);
-      loadData();
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to update item');
+    } finally {
+      setEditSaving(false);
     }
   };
 
-  const handleDelete = async (id, name) => {
-    const itemLabel = activeTab === 'brands' ? 'brand' : 'attribute';
-    if (!window.confirm(`Are you sure you want to remove the ${itemLabel} "${name}"?`)) return;
-
+  const handleDeleteConfirm = async () => {
+    if (!deleteTarget) return;
+    setDeleteLoading(true);
     try {
-      if (activeTab === 'brands') {
-        await api.delete(`/brands/${id}`);
+      if (deleteTarget.isBrand) {
+        await api.delete(`/brands/${deleteTarget.id}`);
       } else {
-        await api.delete(`/categories/${id}`);
+        await api.delete(`/categories/${deleteTarget.id}`);
       }
-      toast.success(`${name} removed from catalog`);
-      loadData();
+      toast.success(`${deleteTarget.name} removed from catalog`);
+      setDeleteTarget(null);
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to delete item');
+    } finally {
+      setDeleteLoading(false);
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-slate-200">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-slate-900 flex items-center space-x-2">
-            <span>Brands & Fragrance Taxonomy</span>
+          <h1 className="text-xl md:text-2xl font-bold text-slate-900">
+            Brands & Fragrance Taxonomy
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             Configure perfume houses, fragrance olfactory families, bottle sizes, and concentrations.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add New {activeTab === 'brands' ? 'Brand' : 'Attribute'}</span>
-        </button>
+        {can('catalog:create') && (
+          <button
+            type="button"
+            onClick={() => {
+              closeAddModal();
+              setShowAddModal(true);
+            }}
+            className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add New {activeTab === 'brands' ? 'Brand' : 'Attribute'}</span>
+          </button>
+        )}
       </div>
 
       {/* Responsive Tabs */}
@@ -174,6 +257,17 @@ export default function Catalog() {
           <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
           Loading catalog taxonomy...
         </div>
+      ) : error ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
+          <p className="text-xs font-semibold text-rose-600">{error}</p>
+          <button
+            type="button"
+            onClick={reloadData}
+            className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[#0F172A] text-white hover:bg-[#1E293B] cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
       ) : activeTab === 'brands' ? (
         <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
@@ -191,24 +285,18 @@ export default function Catalog() {
               <tbody className="divide-y divide-slate-100">
                 {brands.length === 0 ? (
                   <tr>
-                    <td colSpan="5" className="py-12 text-center text-slate-400">
-                      No perfume houses found. Click "+ Add New Brand" above.
+                    <td colSpan="5" className="py-14 text-center">
+                      <Tag className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                      <p className="font-semibold text-slate-700">No Perfume Houses Found</p>
+                      <p className="text-xs text-slate-400 mt-0.5">Add a brand house to organize your fragrance products.</p>
                     </td>
                   </tr>
                 ) : (
                   brands.map((b) => (
                     <tr key={b._id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3.5 px-4 font-bold text-slate-900">
-                        {b.name}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                          {b.country || 'International'}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-600">
-                        {b.description || 'Luxury perfume house'}
-                      </td>
+                      <td className="py-3.5 px-4 font-bold text-slate-900">{b.name}</td>
+                      <td className="py-3.5 px-4 text-slate-600">{b.country || '—'}</td>
+                      <td className="py-3.5 px-4 text-slate-500 max-w-xs truncate">{b.description || '—'}</td>
                       <td className="py-3.5 px-4 text-center">
                         <span className="text-emerald-700 font-semibold inline-flex items-center space-x-1">
                           <Check className="w-3.5 h-3.5" />
@@ -217,24 +305,28 @@ export default function Catalog() {
                       </td>
                       <td className="py-3.5 px-4 text-center">
                         <div className="flex items-center justify-center space-x-1.5">
-                          <button
-                            type="button"
-                            aria-label={`Edit brand ${b.name}`}
-                            onClick={() => openEditModal(b)}
-                            title="Edit Brand"
-                            className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove brand ${b.name}`}
-                            onClick={() => handleDelete(b._id, b.name)}
-                            title="Remove Brand"
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {can('catalog:edit') && (
+                            <button
+                              type="button"
+                              aria-label={`Edit brand ${b.name}`}
+                              onClick={() => openEditModal(b)}
+                              title="Edit Brand"
+                              className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {can('catalog:delete') && (
+                            <button
+                              type="button"
+                              aria-label={`Remove brand ${b.name}`}
+                              onClick={() => setDeleteTarget({ id: b._id, name: b.name, isBrand: true })}
+                              title="Remove Brand"
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -266,45 +358,43 @@ export default function Catalog() {
                   <tbody className="divide-y divide-slate-100">
                     {currentItems.length === 0 ? (
                       <tr>
-                        <td colSpan="5" className="py-12 text-center text-slate-400">
-                          No {label.toLowerCase()} found. Click "+ Add New Attribute" above.
+                        <td colSpan="5" className="py-14 text-center">
+                          <Tag className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                          <p className="font-semibold text-slate-700">No {label} Found</p>
+                          <p className="text-xs text-slate-400 mt-0.5">Click &ldquo;Add New Attribute&rdquo; above to add one.</p>
                         </td>
                       </tr>
                     ) : (
                       currentItems.map((item) => (
                         <tr key={item._id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-3.5 px-4 font-bold text-slate-900">
-                            {item.name}
-                          </td>
-                          <td className="py-3.5 px-4 capitalize text-slate-600">
-                            {item.type?.replace('_', ' ')}
-                          </td>
-                          <td className="py-3.5 px-4 text-slate-500">
-                            {item.description || '—'}
-                          </td>
-                          <td className="py-3.5 px-4 text-right font-mono text-[11px] text-slate-400">
-                            {item._id.slice(-6)}
-                          </td>
+                          <td className="py-3.5 px-4 font-bold text-slate-900">{item.name}</td>
+                          <td className="py-3.5 px-4 capitalize text-slate-600">{item.type?.replace('_', ' ')}</td>
+                          <td className="py-3.5 px-4 text-slate-500">{item.description || '—'}</td>
+                          <td className="py-3.5 px-4 text-right font-mono text-[11px] text-slate-400">{item._id.slice(-6)}</td>
                           <td className="py-3.5 px-4 text-center">
                             <div className="flex items-center justify-center space-x-1.5">
-                              <button
-                                type="button"
-                                aria-label={`Edit attribute ${item.name}`}
-                                onClick={() => openEditModal(item)}
-                                title="Edit Attribute"
-                                className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Remove attribute ${item.name}`}
-                                onClick={() => handleDelete(item._id, item.name)}
-                                title="Remove Attribute"
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {can('catalog:edit') && (
+                                <button
+                                  type="button"
+                                  aria-label={`Edit attribute ${item.name}`}
+                                  onClick={() => openEditModal(item)}
+                                  title="Edit Attribute"
+                                  className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {can('catalog:delete') && (
+                                <button
+                                  type="button"
+                                  aria-label={`Remove attribute ${item.name}`}
+                                  onClick={() => setDeleteTarget({ id: item._id, name: item.name, isBrand: false })}
+                                  title="Remove Attribute"
+                                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -327,7 +417,7 @@ export default function Catalog() {
               <button
                 type="button"
                 aria-label="Close add modal"
-                onClick={() => setShowAddModal(false)}
+                onClick={closeAddModal}
                 className="text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -382,16 +472,17 @@ export default function Catalog() {
               <div className="flex justify-end space-x-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
+                  onClick={closeAddModal}
                   className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  disabled={createSaving}
+                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
-                  Save
+                  {createSaving ? 'Saving...' : 'Save'}
                 </button>
               </div>
             </form>
@@ -469,15 +560,28 @@ export default function Catalog() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  disabled={editSaving}
+                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
-                  Save Changes
+                  {editSaving ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title={`Delete ${deleteTarget?.isBrand ? 'Brand' : 'Attribute'}?`}
+        subtitle="Remove this classification entry from the perfume taxonomy."
+        message={deleteTarget?.name || ''}
+        confirmLabel="Remove"
+        loading={deleteLoading}
+        onConfirm={handleDeleteConfirm}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

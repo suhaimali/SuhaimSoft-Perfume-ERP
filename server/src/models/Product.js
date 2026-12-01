@@ -62,7 +62,7 @@ variantSchema.index({ currentStock: 1, minStock: 1 });
 
 variantSchema.pre('validate', function (next) {
   if (this.discountPrice != null && this.discountPrice > this.retailPrice) {
-    return next(new Error('Discount price cannot exceed retail price'));
+    this.invalidate('discountPrice', 'Discount price cannot exceed retail price');
   }
   next();
 });

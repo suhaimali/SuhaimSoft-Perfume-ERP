@@ -1,91 +1,56 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   PerfumeBottle,
   Plus,
   Search,
-  Filter,
-  Package,
-  Layers,
-  AlertTriangle,
-  CheckCircle,
-  Eye,
   Edit2,
   Trash2,
   X,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '../utils/toast';
 import api from '../services/api';
+import { useAuth } from '../contexts/useAuth';
+import ConfirmModal from '../components/ConfirmModal';
+
+const INITIAL_PRODUCT_FORM = {
+  name: '',
+  perfumeCode: '',
+  brand: '',
+  fragranceFamily: '',
+  gender: 'unisex',
+  fragranceName: '',
+  description: '',
+  topNotes: '',
+  heartNotes: '',
+  baseNotes: '',
+  variants: [
+    {
+      sku: '',
+      sizeMl: 100,
+      concentration: 'EDP',
+      purchaseCost: 15000,
+      retailPrice: 22000,
+      wholesalePrice: 18000,
+      openingStock: 10,
+      minStock: 3,
+    },
+  ],
+};
 
 export default function Products() {
+  const { can } = useAuth();
   const [products, setProducts] = useState([]);
   const [brands, setBrands] = useState([]);
   const [families, setFamilies] = useState([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedBrand, setSelectedBrand] = useState('');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
   const [showCreateModal, setShowCreateModal] = useState(false);
-
-  // Form state
-  const [formData, setFormData] = useState({
-    name: '',
-    perfumeCode: '',
-    brand: '',
-    fragranceFamily: '',
-    gender: 'unisex',
-    fragranceName: '',
-    description: '',
-    topNotes: '',
-    heartNotes: '',
-    baseNotes: '',
-    variants: [
-      { sku: '', sizeMl: 100, concentration: 'EDP', purchaseCost: 15000, retailPrice: 22000, wholesalePrice: 18000, openingStock: 10, minStock: 3 },
-    ],
-  });
-
-  const fetchProducts = () => {
-    setLoading(true);
-    let url = `/products?search=${encodeURIComponent(search)}`;
-    if (selectedBrand) url += `&brand=${selectedBrand}`;
-
-    api.get(url)
-      .then((res) => setProducts(res.data.data.items || []))
-      .catch((err) => console.error(err))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    fetchProducts();
-  }, [search, selectedBrand]);
-
-  useEffect(() => {
-    api.get('/brands').then((res) => setBrands(res.data.data.items || []));
-    api.get('/categories?type=fragrance_family').then((res) => setFamilies(res.data.data.categories || []));
-  }, []);
-
-  const addVariantRow = () => {
-    setFormData((prev) => ({
-      ...prev,
-      variants: [
-        ...prev.variants,
-        { sku: '', sizeMl: 50, concentration: 'EDP', purchaseCost: 10000, retailPrice: 15000, wholesalePrice: 12000, openingStock: 5, minStock: 2 },
-      ],
-    }));
-  };
-
-  const removeVariantRow = (idx) => {
-    setFormData((prev) => ({
-      ...prev,
-      variants: prev.variants.filter((_, i) => i !== idx),
-    }));
-  };
-
-  const handleVariantChange = (idx, field, value) => {
-    setFormData((prev) => {
-      const updated = [...prev.variants];
-      updated[idx] = { ...updated[idx], [field]: value };
-      return { ...prev, variants: updated };
-    });
-  };
+  const [createSaving, setCreateSaving] = useState(false);
+  const [formData, setFormData] = useState(INITIAL_PRODUCT_FORM);
 
   const [editProduct, setEditProduct] = useState(null);
   const [editFormData, setEditFormData] = useState({
@@ -101,6 +66,128 @@ export default function Products() {
 
   const [deleteProduct, setDeleteProduct] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const buildProductsUrl = useCallback(() => {
+    const params = new URLSearchParams({ limit: '200' });
+    if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+    if (selectedBrand) params.set('brand', selectedBrand);
+    return `/products?${params.toString()}`;
+  }, [debouncedSearch, selectedBrand]);
+
+  const reloadProducts = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.get(buildProductsUrl());
+      setProducts(res.data.data.items || []);
+    } catch (err) {
+      const msg = err.response?.data?.error?.message || 'Failed to load fragrance catalog';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [buildProductsUrl]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    async function fetchCatalog() {
+      try {
+        const res = await api.get(buildProductsUrl(), { signal: controller.signal });
+        if (active) {
+          setProducts(res.data.data.items || []);
+          setError(null);
+        }
+      } catch (err) {
+        if (active && err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          const msg = err.response?.data?.error?.message || 'Failed to load fragrance catalog';
+          setError(msg);
+          toast.error(msg);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    fetchCatalog();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [buildProductsUrl]);
+
+  useEffect(() => {
+    let active = true;
+    async function loadMeta() {
+      const [brandsRes, famRes] = await Promise.allSettled([
+        api.get('/brands?limit=100'),
+        api.get('/categories?type=fragrance_family&limit=100'),
+      ]);
+      if (!active) return;
+      if (brandsRes.status === 'fulfilled') {
+        setBrands(brandsRes.value.data.data.items || []);
+      }
+      if (famRes.status === 'fulfilled') {
+        setFamilies(famRes.value.data.data.categories || []);
+      }
+    }
+    loadMeta();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const addVariantRow = () => {
+    setFormData((prev) => ({
+      ...prev,
+      variants: [
+        ...prev.variants,
+        {
+          sku: '',
+          sizeMl: 50,
+          concentration: 'EDP',
+          purchaseCost: 10000,
+          retailPrice: 15000,
+          wholesalePrice: 12000,
+          openingStock: 5,
+          minStock: 2,
+        },
+      ],
+    }));
+  };
+
+  const removeVariantRow = (idx) => {
+    setFormData((prev) => ({
+      ...prev,
+      variants: prev.variants.filter((_, i) => i !== idx),
+    }));
+  };
+
+  const handleVariantChange = (idx, field, value) => {
+    setFormData((prev) => ({
+      ...prev,
+      variants: prev.variants.map((v, i) => (i === idx ? { ...v, [field]: value } : v)),
+    }));
+  };
+
+  const openCreateModal = () => {
+    setFormData(INITIAL_PRODUCT_FORM);
+    setShowCreateModal(true);
+  };
+
+  const closeCreateModal = () => {
+    setShowCreateModal(false);
+    setFormData(INITIAL_PRODUCT_FORM);
+  };
 
   const openEditModal = (p) => {
     setEditProduct(p);
@@ -118,12 +205,26 @@ export default function Products() {
   const handleUpdateProduct = async (e) => {
     e.preventDefault();
     if (!editProduct) return;
+
+    if (!editFormData.name.trim() || !editFormData.perfumeCode.trim() || !editFormData.brand) {
+      toast.error('Fragrance name, perfume code, and brand are required.');
+      return;
+    }
+
     setEditSaving(true);
     try {
-      await api.put(`/products/${editProduct._id}`, editFormData);
-      toast.success(`Product ${editFormData.name} updated successfully`);
+      await api.put(`/products/${editProduct._id}`, {
+        name: editFormData.name.trim(),
+        perfumeCode: editFormData.perfumeCode.trim().toUpperCase(),
+        brand: editFormData.brand,
+        fragranceFamily: editFormData.fragranceFamily || null,
+        gender: editFormData.gender,
+        fragranceName: editFormData.fragranceName.trim(),
+        description: editFormData.description.trim(),
+      });
+      toast.success(`Product ${editFormData.name.trim()} updated`);
       setEditProduct(null);
-      fetchProducts();
+      reloadProducts();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to update product');
     } finally {
@@ -136,9 +237,9 @@ export default function Products() {
     setDeleteLoading(true);
     try {
       await api.delete(`/products/${deleteProduct._id}`);
-      toast.success(`Product ${deleteProduct.name} deleted successfully`);
+      toast.success(`Product ${deleteProduct.name} deleted`);
       setDeleteProduct(null);
-      fetchProducts();
+      reloadProducts();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to delete product');
     } finally {
@@ -148,35 +249,71 @@ export default function Products() {
 
   const handleCreateProduct = async (e) => {
     e.preventDefault();
+
+    if (!formData.name.trim() || !formData.perfumeCode.trim() || !formData.brand) {
+      toast.error('Please enter fragrance name, code, and select a brand.');
+      return;
+    }
+
+    const skus = new Set();
+    for (let i = 0; i < formData.variants.length; i++) {
+      const v = formData.variants[i];
+      const sku = (v.sku || '').trim().toUpperCase();
+      if (!sku) {
+        toast.error(`Variant #${i + 1} requires a SKU.`);
+        return;
+      }
+      if (skus.has(sku)) {
+        toast.error(`Duplicate SKU "${sku}" in bottle variants.`);
+        return;
+      }
+      skus.add(sku);
+      if (Number(v.sizeMl) <= 0) {
+        toast.error(`Variant ${sku} must have size (ml) greater than 0.`);
+        return;
+      }
+      if (Number(v.purchaseCost) < 0 || Number(v.retailPrice) < 0 || Number(v.wholesalePrice || 0) < 0) {
+        toast.error(`Variant ${sku} prices cannot be negative.`);
+        return;
+      }
+      if (Number(v.openingStock || 0) < 0) {
+        toast.error(`Variant ${sku} opening stock cannot be negative.`);
+        return;
+      }
+    }
+
+    setCreateSaving(true);
     try {
-      await api.post('/products', formData);
-      toast.success('Fragrance product created successfully');
-      setShowCreateModal(false);
-      setFormData({
-        name: '',
-        perfumeCode: '',
-        brand: '',
-        fragranceFamily: '',
-        gender: 'unisex',
-        fragranceName: '',
-        description: '',
-        topNotes: '',
-        heartNotes: '',
-        baseNotes: '',
-        variants: [
-          { sku: '', sizeMl: 100, concentration: 'EDP', purchaseCost: 15000, retailPrice: 22000, wholesalePrice: 18000, openingStock: 10, minStock: 3 },
-        ],
+      await api.post('/products', {
+        ...formData,
+        name: formData.name.trim(),
+        perfumeCode: formData.perfumeCode.trim().toUpperCase(),
+        fragranceFamily: formData.fragranceFamily || undefined,
+        variants: formData.variants.map((v) => ({
+          ...v,
+          sku: v.sku.trim().toUpperCase(),
+          sizeMl: Number(v.sizeMl),
+          purchaseCost: Number(v.purchaseCost),
+          retailPrice: Number(v.retailPrice),
+          wholesalePrice: Number(v.wholesalePrice || 0),
+          openingStock: Number(v.openingStock || 0),
+          minStock: Number(v.minStock || 3),
+        })),
       });
-      fetchProducts();
+      toast.success('Fragrance product created');
+      closeCreateModal();
+      reloadProducts();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to create product');
+    } finally {
+      setCreateSaving(false);
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-[#E2E8F0]">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-xl md:text-2xl font-bold text-[#0F172A] flex items-center space-x-2">
             <span>Fragrance Products</span>
@@ -189,14 +326,16 @@ export default function Products() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowCreateModal(true)}
-          className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Fragrance Product</span>
-        </button>
+        {can('products:create') && (
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Fragrance Product</span>
+          </button>
+        )}
       </div>
 
       {/* Filters & Search */}
@@ -261,14 +400,37 @@ export default function Products() {
               {loading ? (
                 <tr>
                   <td colSpan="7" className="text-center py-12 text-[#94A3B8]">
-                    <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
+                    <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
                     Loading fragrances...
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan="7" className="text-center py-12 space-y-2">
+                    <p className="text-xs font-semibold text-rose-600">{error}</p>
+                    <button
+                      type="button"
+                      onClick={reloadProducts}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#0F172A] text-white hover:bg-[#1E293B] cursor-pointer"
+                    >
+                      Retry
+                    </button>
                   </td>
                 </tr>
               ) : products.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="text-center py-12 text-[#94A3B8]">
-                    No fragrance products found matching criteria.
+                  <td colSpan="7" className="py-14 text-center">
+                    <div className="max-w-sm mx-auto space-y-2.5">
+                      <div className="w-11 h-11 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 mx-auto">
+                        <PerfumeBottle className="w-5 h-5" />
+                      </div>
+                      <p className="font-bold text-[#0F172A] text-sm">No Fragrance Products Found</p>
+                      <p className="text-xs text-[#64748B]">
+                        {search || selectedBrand
+                          ? 'Try clearing your search or selecting a different brand filter.'
+                          : 'Create your first perfume line with bottle variants and SKU pricing.'}
+                      </p>
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -327,26 +489,30 @@ export default function Products() {
 
                       <td className="px-4 py-4 text-right">
                         <div className="flex items-center justify-end space-x-2">
-                          <button
-                            type="button"
-                            aria-label={`Edit fragrance ${p.name}`}
-                            onClick={() => openEditModal(p)}
-                            title="Edit Fragrance Product"
-                            className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-600 hover:text-blue-700 border border-blue-200 transition-colors shadow-xs cursor-pointer"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete fragrance ${p.name}`}
-                            onClick={() => setDeleteProduct(p)}
-                            title="Delete Fragrance Product"
-                            className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 border border-rose-200 transition-colors shadow-xs cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
+                          {can('products:edit') && (
+                            <button
+                              type="button"
+                              aria-label={`Edit fragrance ${p.name}`}
+                              onClick={() => openEditModal(p)}
+                              title="Edit Fragrance Product"
+                              className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-600 hover:text-blue-700 border border-blue-200 transition-colors shadow-xs cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                          {can('products:delete') && (
+                            <button
+                              type="button"
+                              aria-label={`Delete fragrance ${p.name}`}
+                              onClick={() => setDeleteProduct(p)}
+                              title="Delete Fragrance Product"
+                              className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 border border-rose-200 transition-colors shadow-xs cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -370,7 +536,7 @@ export default function Products() {
               <button
                 type="button"
                 aria-label="Close create product modal"
-                onClick={() => setShowCreateModal(false)}
+                onClick={closeCreateModal}
                 className="text-[#64748B] hover:text-[#0F172A] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -426,20 +592,36 @@ export default function Products() {
                   </select>
                 </div>
 
-                <div>
-                  <label htmlFor="create-prod-family" className="block text-xs font-medium text-[#334155] mb-1">Fragrance Family</label>
-                  <select
-                    id="create-prod-family"
-                    name="fragranceFamily"
-                    value={formData.fragranceFamily}
-                    onChange={(e) => setFormData({ ...formData, fragranceFamily: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs text-[#0F172A] focus:outline-none focus:border-blue-600"
-                  >
-                    <option value="">Select Fragrance Family</option>
-                    {families.map((f) => (
-                      <option key={f._id} value={f._id}>{f.name}</option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="create-prod-family" className="block text-xs font-medium text-[#334155] mb-1">Fragrance Family</label>
+                    <select
+                      id="create-prod-family"
+                      name="fragranceFamily"
+                      value={formData.fragranceFamily}
+                      onChange={(e) => setFormData({ ...formData, fragranceFamily: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs text-[#0F172A] focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="">Standard</option>
+                      {families.map((f) => (
+                        <option key={f._id} value={f._id}>{f.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="create-prod-gender" className="block text-xs font-medium text-[#334155] mb-1">Gender</label>
+                    <select
+                      id="create-prod-gender"
+                      name="gender"
+                      value={formData.gender}
+                      onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs text-[#0F172A] focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="unisex">Unisex</option>
+                      <option value="men">Men</option>
+                      <option value="women">Women</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -500,9 +682,9 @@ export default function Products() {
                   </button>
                 </div>
 
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                   {formData.variants.map((v, idx) => (
-                    <div key={idx} className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] grid grid-cols-2 sm:grid-cols-6 gap-2 items-center text-xs">
+                    <div key={idx} className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] grid grid-cols-2 sm:grid-cols-8 gap-2 items-center text-xs">
                       <div className="col-span-2">
                         <label htmlFor={`var-sku-${idx}`} className="block text-[10px] text-[#64748B]">SKU *</label>
                         <input
@@ -518,11 +700,28 @@ export default function Products() {
                         />
                       </div>
                       <div>
+                        <label htmlFor={`var-conc-${idx}`} className="block text-[10px] text-[#64748B]">Conc.</label>
+                        <select
+                          id={`var-conc-${idx}`}
+                          name={`conc-${idx}`}
+                          value={v.concentration}
+                          onChange={(e) => handleVariantChange(idx, 'concentration', e.target.value)}
+                          className="w-full px-1.5 py-1 bg-white border border-[#CBD5E1] rounded text-xs text-[#0F172A]"
+                        >
+                          <option value="EDP">EDP</option>
+                          <option value="EDT">EDT</option>
+                          <option value="Extrait">Extrait</option>
+                          <option value="Attar">Attar</option>
+                          <option value="Mist">Mist</option>
+                        </select>
+                      </div>
+                      <div>
                         <label htmlFor={`var-size-${idx}`} className="block text-[10px] text-[#64748B]">Size (ml)</label>
                         <input
                           id={`var-size-${idx}`}
                           name={`sizeMl-${idx}`}
                           type="number"
+                          min="1"
                           autoComplete="off"
                           required
                           value={v.sizeMl}
@@ -536,6 +735,7 @@ export default function Products() {
                           id={`var-cost-${idx}`}
                           name={`purchaseCost-${idx}`}
                           type="number"
+                          min="0"
                           autoComplete="off"
                           required
                           value={v.purchaseCost}
@@ -549,6 +749,7 @@ export default function Products() {
                           id={`var-retail-${idx}`}
                           name={`retailPrice-${idx}`}
                           type="number"
+                          min="0"
                           autoComplete="off"
                           required
                           value={v.retailPrice}
@@ -556,13 +757,27 @@ export default function Products() {
                           className="w-full px-2 py-1 bg-white border border-[#CBD5E1] rounded text-xs text-[#0F172A]"
                         />
                       </div>
-                      <div className="flex items-center space-x-1 pt-1 col-span-2 sm:col-span-1">
+                      <div>
+                        <label htmlFor={`var-wholesale-${idx}`} className="block text-[10px] text-[#64748B]">Wholesale</label>
+                        <input
+                          id={`var-wholesale-${idx}`}
+                          name={`wholesalePrice-${idx}`}
+                          type="number"
+                          min="0"
+                          autoComplete="off"
+                          value={v.wholesalePrice}
+                          onChange={(e) => handleVariantChange(idx, 'wholesalePrice', e.target.value)}
+                          className="w-full px-2 py-1 bg-white border border-[#CBD5E1] rounded text-xs text-[#0F172A]"
+                        />
+                      </div>
+                      <div className="flex items-center space-x-1">
                         <div className="flex-1">
                           <label htmlFor={`var-open-${idx}`} className="block text-[10px] text-[#64748B]">Opening</label>
                           <input
                             id={`var-open-${idx}`}
                             name={`openingStock-${idx}`}
                             type="number"
+                            min="0"
                             autoComplete="off"
                             value={v.openingStock}
                             onChange={(e) => handleVariantChange(idx, 'openingStock', e.target.value)}
@@ -588,16 +803,17 @@ export default function Products() {
               <div className="flex justify-end space-x-2 pt-3 border-t border-[#E2E8F0]">
                 <button
                   type="button"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={closeCreateModal}
                   className="px-4 py-2 rounded-xl text-xs font-semibold bg-white border border-[#CBD5E1] text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  disabled={createSaving}
+                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
-                  Save Product & Inventory
+                  {createSaving ? 'Saving...' : 'Save Product & Inventory'}
                 </button>
               </div>
             </form>
@@ -662,10 +878,11 @@ export default function Products() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label htmlFor="edit-prod-brand" className="block font-medium text-[#334155] mb-1">Brand</label>
+                  <label htmlFor="edit-prod-brand" className="block font-medium text-[#334155] mb-1">Brand *</label>
                   <select
                     id="edit-prod-brand"
                     name="brand"
+                    required
                     value={editFormData.brand}
                     onChange={(e) => setEditFormData({ ...editFormData, brand: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-[#0F172A] focus:outline-none focus:border-blue-500"
@@ -686,7 +903,7 @@ export default function Products() {
                     onChange={(e) => setEditFormData({ ...editFormData, fragranceFamily: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-[#0F172A] focus:outline-none focus:border-blue-500"
                   >
-                    <option value="">Select Family</option>
+                    <option value="">Standard / None</option>
                     {families.map((f) => (
                       <option key={f._id} value={f._id}>{f.name}</option>
                     ))}
@@ -747,7 +964,7 @@ export default function Products() {
                 <button
                   type="submit"
                   disabled={editSaving}
-                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors cursor-pointer"
+                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs transition-colors cursor-pointer"
                 >
                   {editSaving ? 'Saving...' : 'Save Changes'}
                 </button>
@@ -757,49 +974,22 @@ export default function Products() {
         </div>
       )}
 
-      {/* Delete Fragrance Product Confirmation Modal */}
-      {deleteProduct && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E2E8F0] rounded-2xl max-w-md w-full p-6 shadow-2xl">
-            <div className="flex items-center space-x-3 mb-4">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-[#0F172A]">Delete Fragrance Product?</h3>
-                <p className="text-xs text-[#64748B]">This action permanently removes the perfume catalog item</p>
-              </div>
-            </div>
-
-            <div className="p-3 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] space-y-1 text-xs mb-4">
-              <p className="font-bold text-[#0F172A]">{deleteProduct.name}</p>
-              <p className="text-[#64748B]">Code: <span className="font-mono text-[#0F172A]">{deleteProduct.perfumeCode}</span></p>
-              <p className="text-[#64748B]">Brand: <span className="font-medium text-[#0F172A]">{deleteProduct.brand?.name || 'N/A'}</span></p>
-              <p className="text-rose-600 text-[11px] font-medium pt-1">
-                Warning: All variants and associated catalog specifications will be deleted.
-              </p>
-            </div>
-
-            <div className="flex justify-end space-x-2 pt-2 border-t border-[#E2E8F0]">
-              <button
-                type="button"
-                onClick={() => setDeleteProduct(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-white border border-[#CBD5E1] text-[#475569] hover:bg-[#F8FAFC] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteProduct}
-                disabled={deleteLoading}
-                className="px-5 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-colors cursor-pointer"
-              >
-                {deleteLoading ? 'Deleting...' : 'Confirm Delete'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Delete Product Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deleteProduct)}
+        title="Delete Fragrance Product?"
+        subtitle="This action permanently removes the perfume catalog item."
+        message={deleteProduct?.name || ''}
+        details={deleteProduct ? [
+          `Code: ${deleteProduct.perfumeCode}`,
+          `Brand: ${deleteProduct.brand?.name || 'N/A'}`,
+        ] : []}
+        warning="All bottle variants and catalog stock mappings for this product will be deleted."
+        confirmLabel="Confirm Delete"
+        loading={deleteLoading}
+        onConfirm={handleDeleteProduct}
+        onCancel={() => setDeleteProduct(null)}
+      />
     </div>
   );
 }

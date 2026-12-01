@@ -209,35 +209,5 @@ textarea:focus {
   to   { opacity: 1; transform: translateY(0);    }
 }
 
-.animate-fadeUp { animation: fadeUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) both; }
-
-/* =========================================
-   SIMPLE MINIMAL TOAST STYLING
-   ========================================= */
-[data-sonner-toaster] [data-sonner-toast] {
-  background: #FFFFFF !important;
-  color: #0F172A !important;
-  border: 1px solid #E2E8F0 !important;
-  border-radius: 12px !important;
-  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 8px 10px -6px rgba(15, 23, 42, 0.04) !important;
-  font-size: 12px !important;
-  font-weight: 600 !important;
-  padding: 10px 14px !important;
-}
-
-[data-sonner-toaster] [data-sonner-toast] [data-icon] {
-  margin-right: 8px !important;
-}
-
-[data-sonner-toaster] [data-sonner-toast][data-type="success"] [data-icon] {
-  color: #16A34A !important;
-}
-
-[data-sonner-toaster] [data-sonner-toast][data-type="error"] [data-icon] {
-  color: #DC2626 !important;
-}
-
-[data-sonner-toaster] [data-sonner-toast][data-type="info"] [data-icon] {
-  color: #2563EB !important;
-}
+.animate-fadeUp { animation: fadeUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) both; }
 

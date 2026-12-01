@@ -1,53 +1,67 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { isTokenExpired } from '../utils/token';
+import { toast } from '../utils/toast';
+import { AuthContext } from './useAuth';
 
-const AuthContext = createContext(null);
+function getInitialAuthState() {
+  const token = localStorage.getItem('access_token');
+  const refreshToken = localStorage.getItem('refresh_token');
+
+  if (!token && !refreshToken) {
+    return { user: null, needsVerify: false };
+  }
+
+  if ((!token || isTokenExpired(token)) && (!refreshToken || isTokenExpired(refreshToken))) {
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.removeItem('user');
+    return { user: null, needsVerify: false };
+  }
+
+  try {
+    const stored = localStorage.getItem('user');
+    return { user: stored ? JSON.parse(stored) : null, needsVerify: true };
+  } catch {
+    return { user: null, needsVerify: true };
+  }
+}
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    try {
-      const stored = localStorage.getItem('user');
-      return stored ? JSON.parse(stored) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [loading, setLoading] = useState(true);
+  const [initial] = useState(getInitialAuthState);
+  const [user, setUser] = useState(initial.user);
+  const [loading, setLoading] = useState(initial.needsVerify);
 
   useEffect(() => {
-    const token = localStorage.getItem('access_token');
-    const refreshToken = localStorage.getItem('refresh_token');
+    if (!initial.needsVerify) return;
+    let active = true;
 
-    if (!token && !refreshToken) {
-      setLoading(false);
-      return;
-    }
-
-    // If both access token and refresh token are missing or expired, clear and exit cleanly
-    if ((!token || isTokenExpired(token)) && (!refreshToken || isTokenExpired(refreshToken))) {
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
-      localStorage.removeItem('user');
-      setUser(null);
-      setLoading(false);
-      return;
-    }
-
-    api.get('/auth/profile')
+    api
+      .get('/auth/profile')
       .then((res) => {
+        if (!active) return;
         const u = res.data.data.user;
         setUser(u);
         localStorage.setItem('user', JSON.stringify(u));
       })
-      .catch(() => {
-        setUser(null);
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user');
+      .catch((err) => {
+        if (!active) return;
+        const status = err?.response?.status;
+        if (status === 401 || status === 403) {
+          setUser(null);
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('refresh_token');
+          localStorage.removeItem('user');
+        }
       })
-      .finally(() => setLoading(false));
-  }, []);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [initial.needsVerify]);
 
   const login = async (email, password) => {
     const { data } = await api.post('/auth/login', { email, password });
@@ -62,11 +76,14 @@ export function AuthProvider({ children }) {
   const logout = async () => {
     try {
       await api.post('/auth/logout');
-    } catch {}
+    } catch {
+      // ignore logout error if token already expired
+    }
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
     localStorage.removeItem('user');
     setUser(null);
+    toast.success('Logged out successfully!');
   };
 
   const can = (permissionKey) => {
@@ -81,10 +98,4 @@ export function AuthProvider({ children }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used within an AuthProvider');
-  return ctx;
 }

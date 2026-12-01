@@ -83,9 +83,14 @@ export const createWarehouse = asyncHandler(async (req, res) => {
 
 export const updateWarehouse = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const wh = await Warehouse.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
-  if (!wh) throw ApiError.notFound('Warehouse not found');
+  const existing = await Warehouse.findById(id);
+  if (!existing) throw ApiError.notFound('Warehouse not found');
 
+  if (req.body.isDefault) {
+    await Warehouse.updateMany({ branch: existing.branch, _id: { $ne: id } }, { isDefault: false });
+  }
+
+  const wh = await Warehouse.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
   res.json({ success: true, message: 'Warehouse updated successfully', data: { warehouse: wh } });
 });
 

@@ -42,7 +42,7 @@ router.get('/dashboard', authenticate, requirePermission('dashboard:view'), repC
 router.get('/users', authenticate, requirePermission('users:view'), userCtrl.getUsers);
 router.post('/users', authenticate, requirePermission('users:create'), userCtrl.createUser);
 router.put('/users/:id', authenticate, requirePermission('users:edit'), userCtrl.updateUser);
-router.delete('/users/:id', authenticate, requirePermission('users:edit'), userCtrl.deleteUser);
+router.delete('/users/:id', authenticate, requirePermission('users:delete'), userCtrl.deleteUser);
 
 router.get('/roles', authenticate, requirePermission('users:view'), userCtrl.getRoles);
 router.post('/roles', authenticate, requireMasterAdmin, userCtrl.createRole);
@@ -98,6 +98,7 @@ router.post('/inventory/transfers', authenticate, requirePermission('inventory:c
 router.get('/purchases', authenticate, requirePermission('purchases:view'), purCtrl.getPurchases);
 router.get('/purchases/:id', authenticate, requirePermission('purchases:view'), purCtrl.getPurchaseById);
 router.post('/purchases', authenticate, requirePermission('purchases:create'), purCtrl.createPurchase);
+router.put('/purchases/:id', authenticate, requirePermission('purchases:edit'), purCtrl.updatePurchase);
 router.post('/purchases/:id/receive', authenticate, requirePermission('purchases:edit', 'inventory:create'), purCtrl.receiveItems);
 router.post('/purchases/:id/cancel', authenticate, requirePermission('purchases:edit'), purCtrl.cancelPurchase);
 router.delete('/purchases/:id', authenticate, requirePermission('purchases:delete', 'purchases:edit'), purCtrl.deletePurchase);
@@ -106,8 +107,8 @@ router.delete('/purchases/:id', authenticate, requirePermission('purchases:delet
 router.get('/sales', authenticate, requirePermission('sales:view'), saleCtrl.getSales);
 router.get('/sales/:id', authenticate, requirePermission('sales:view'), saleCtrl.getSaleById);
 router.post('/sales/pos', authenticate, requirePermission('sales:create'), saleCtrl.createPosSale);
-router.put('/sales/:id', authenticate, requirePermission('sales:edit', 'sales:create'), saleCtrl.updateSale);
-router.delete('/sales/:id', authenticate, requirePermission('sales:delete', 'sales:create'), saleCtrl.deleteSale);
+router.put('/sales/:id', authenticate, requirePermission('sales:edit'), saleCtrl.updateSale);
+router.delete('/sales/:id', authenticate, requirePermission('sales:delete'), saleCtrl.deleteSale);
 router.get('/sales/:id/pdf', authenticate, requirePermission('sales:view', 'sales:print'), saleCtrl.downloadInvoicePdf);
 router.post('/sales/:id/return', authenticate, requirePermission('returns:create'), saleCtrl.processSaleReturn);
 
@@ -115,7 +116,7 @@ router.post('/sales/:id/return', authenticate, requirePermission('returns:create
 router.get('/payments', authenticate, requirePermission('payments:view'), payCtrl.getPayments);
 router.post('/payments/customer', authenticate, requirePermission('payments:create'), payCtrl.createCustomerPayment);
 router.post('/payments/supplier', authenticate, requirePermission('payments:create'), payCtrl.createSupplierPayment);
-router.delete('/payments/:id', authenticate, requirePermission('payments:delete', 'payments:create'), payCtrl.deletePayment);
+router.delete('/payments/:id', authenticate, requirePermission('payments:delete'), payCtrl.deletePayment);
 router.get('/payments/cash-preview', authenticate, requirePermission('payments:view'), payCtrl.getDailyCashPreview);
 router.get('/payments/cash-closings', authenticate, requirePermission('payments:view'), payCtrl.getCashClosings);
 router.post('/payments/cash-closings', authenticate, requirePermission('payments:create'), payCtrl.submitCashClosing);
@@ -130,7 +131,7 @@ router.delete('/expenses/:id', authenticate, requirePermission('expenses:delete'
 router.get('/employees', authenticate, requirePermission('employees:view'), empCtrl.getEmployees);
 router.post('/employees', authenticate, requirePermission('employees:create'), empCtrl.createEmployee);
 router.put('/employees/:id', authenticate, requirePermission('employees:edit'), empCtrl.updateEmployee);
-router.delete('/employees/:id', authenticate, requirePermission('employees:edit'), empCtrl.deleteEmployee);
+router.delete('/employees/:id', authenticate, requirePermission('employees:delete'), empCtrl.deleteEmployee);
 router.post('/employees/:id/payout', authenticate, requirePermission('employees:edit', 'expenses:create'), empCtrl.recordSalaryPayout);
 router.post('/employees/:id/borrow', authenticate, requirePermission('employees:edit'), empCtrl.recordBorrowAdvance);
 
@@ -150,7 +151,7 @@ router.put('/settings', authenticate, requirePermission('settings:edit'), setCtr
 router.get('/coupons', authenticate, setCtrl.getCoupons);
 router.post('/coupons', authenticate, requirePermission('offers:create'), setCtrl.createCoupon);
 router.put('/coupons/:id', authenticate, requirePermission('offers:edit'), setCtrl.updateCoupon);
-router.delete('/coupons/:id', authenticate, requirePermission('offers:edit'), setCtrl.deleteCoupon);
+router.delete('/coupons/:id', authenticate, requirePermission('offers:delete'), setCtrl.deleteCoupon);
 
 // --- REPORTS ---
 router.get('/reports/sales', authenticate, requirePermission('reports:view'), repCtrl.getSalesAnalytics);

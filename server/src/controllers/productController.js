@@ -1,9 +1,20 @@
 import mongoose from 'mongoose';
-import { Product, ProductVariant, Warehouse, Brand } from '../models/index.js';
+import { Product, ProductVariant, Warehouse, Brand, StockLevel } from '../models/index.js';
 import { ApiError, asyncHandler } from '../utils/ApiError.js';
 import { parsePagination, paged, escapeRegex } from '../utils/helpers.js';
 import { adjustStock } from '../services/inventoryService.js';
 import { logAudit } from '../services/notificationService.js';
+
+const optionalNumber = (val, fallback = undefined) => {
+  if (val === '' || val === null || val === undefined) return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+const optionalObjectId = (val) => {
+  if (val === '' || val === null || val === undefined) return undefined;
+  return val;
+};
 
 export const getProducts = asyncHandler(async (req, res) => {
   const { page, limit, skip } = parsePagination(req.query);
@@ -11,7 +22,14 @@ export const getProducts = asyncHandler(async (req, res) => {
 
   if (req.query.search) {
     const rx = new RegExp(escapeRegex(req.query.search), 'i');
-    filter.$or = [{ name: rx }, { perfumeCode: rx }, { fragranceName: rx }];
+    const matchingVariants = await ProductVariant.find({ $or: [{ sku: rx }, { barcode: rx }] }).select('product');
+    const productIdsBySku = matchingVariants.map((v) => v.product);
+    filter.$or = [
+      { name: rx },
+      { perfumeCode: rx },
+      { fragranceName: rx },
+      ...(productIdsBySku.length ? [{ _id: { $in: productIdsBySku } }] : []),
+    ];
   }
   if (req.query.brand) filter.brand = req.query.brand;
   if (req.query.category) filter.category = req.query.category;
@@ -75,14 +93,14 @@ export const createProduct = asyncHandler(async (req, res) => {
       perfumeCode: perfumeCode.trim().toUpperCase(),
       brand,
       fragranceName,
-      fragranceFamily: fragranceFamily || undefined,
-      category: category || undefined,
+      fragranceFamily: optionalObjectId(fragranceFamily),
+      category: optionalObjectId(category),
       gender: gender || 'unisex',
       description,
       topNotes,
       heartNotes,
       baseNotes,
-      supplier: supplier || undefined,
+      supplier: optionalObjectId(supplier),
       image,
       createdBy: req.user?._id,
     });
@@ -96,30 +114,32 @@ export const createProduct = asyncHandler(async (req, res) => {
       defaultWarehouse = await Warehouse.findById(warehouseId).session(session);
     }
     if (!defaultWarehouse) {
-      defaultWarehouse = await Warehouse.findOne({ isDefault: true }).session(session) || await Warehouse.findOne().session(session);
+      defaultWarehouse =
+        (await Warehouse.findOne({ isDefault: true }).session(session)) ||
+        (await Warehouse.findOne().session(session));
     }
 
     for (const v of variants) {
-      if (!v.sku || !v.sizeMl || v.retailPrice == null) {
+      if (!v.sku || !String(v.sku).trim() || !v.sizeMl || v.retailPrice == null || v.retailPrice === '') {
         throw ApiError.badRequest('Each variant must have SKU, size in ml, and retail price');
       }
 
       const variant = new ProductVariant({
         product: product._id,
         name: v.name || `${v.sizeMl}ml ${v.concentration || 'EDP'}`,
-        sku: v.sku.trim().toUpperCase(),
-        barcode: v.barcode ? v.barcode.trim() : undefined,
+        sku: String(v.sku).trim().toUpperCase(),
+        barcode: v.barcode ? String(v.barcode).trim() : undefined,
         concentration: v.concentration || 'EDP',
         sizeMl: Number(v.sizeMl),
-        purchaseCost: Number(v.purchaseCost) || 0,
+        purchaseCost: optionalNumber(v.purchaseCost, 0),
         retailPrice: Number(v.retailPrice),
-        wholesalePrice: v.wholesalePrice != null ? Number(v.wholesalePrice) : undefined,
-        discountPrice: v.discountPrice != null ? Number(v.discountPrice) : undefined,
-        taxRate: v.taxRate != null ? Number(v.taxRate) : 18,
+        wholesalePrice: optionalNumber(v.wholesalePrice, undefined),
+        discountPrice: optionalNumber(v.discountPrice, undefined),
+        taxRate: optionalNumber(v.taxRate, 18),
         taxInclusive: v.taxInclusive ?? true,
-        minStock: v.minStock != null ? Number(v.minStock) : 5,
+        minStock: optionalNumber(v.minStock, 5),
         currentStock: 0,
-        avgCost: Number(v.purchaseCost) || 0,
+        avgCost: optionalNumber(v.purchaseCost, 0),
       });
 
       await variant.save({ session });
@@ -173,7 +193,51 @@ export const createProduct = asyncHandler(async (req, res) => {
 
 export const updateProduct = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const product = await Product.findByIdAndUpdate(id, req.body, { new: true, runValidators: true })
+  const {
+    name,
+    perfumeCode,
+    brand,
+    fragranceName,
+    fragranceFamily,
+    category,
+    gender,
+    description,
+    topNotes,
+    heartNotes,
+    baseNotes,
+    supplier,
+    image,
+    isActive,
+  } = req.body;
+
+  const updateData = {};
+  const unsetData = {};
+
+  if (name !== undefined) updateData.name = name;
+  if (perfumeCode !== undefined) updateData.perfumeCode = String(perfumeCode).trim().toUpperCase();
+  if (brand !== undefined && brand !== '') updateData.brand = brand;
+  if (fragranceName !== undefined) updateData.fragranceName = fragranceName;
+  if (gender !== undefined) updateData.gender = gender;
+  if (description !== undefined) updateData.description = description;
+  if (topNotes !== undefined) updateData.topNotes = topNotes;
+  if (heartNotes !== undefined) updateData.heartNotes = heartNotes;
+  if (baseNotes !== undefined) updateData.baseNotes = baseNotes;
+  if (image !== undefined) updateData.image = image;
+  if (isActive !== undefined) updateData.isActive = isActive;
+
+  // Handle optional ObjectId fields cleanly (empty string unsets rather than throwing CastError)
+  for (const [key, val] of Object.entries({ fragranceFamily, category, supplier })) {
+    if (val === '' || val === null) {
+      unsetData[key] = 1;
+    } else if (val !== undefined) {
+      updateData[key] = val;
+    }
+  }
+
+  const updateOp = { $set: updateData };
+  if (Object.keys(unsetData).length > 0) updateOp.$unset = unsetData;
+
+  const product = await Product.findByIdAndUpdate(id, updateOp, { new: true, runValidators: true })
     .populate('brand fragranceFamily category')
     .populate('variants');
 
@@ -196,25 +260,29 @@ export const addVariant = asyncHandler(async (req, res) => {
   const { productId } = req.params;
   const v = req.body;
 
+  if (!v.sku || !String(v.sku).trim() || !v.sizeMl || v.retailPrice == null || v.retailPrice === '') {
+    throw ApiError.badRequest('SKU, size in ml, and retail price are required');
+  }
+
   const product = await Product.findById(productId);
   if (!product) throw ApiError.notFound('Product not found');
 
   const variant = new ProductVariant({
     product: product._id,
     name: v.name || `${v.sizeMl}ml ${v.concentration || 'EDP'}`,
-    sku: v.sku.trim().toUpperCase(),
-    barcode: v.barcode ? v.barcode.trim() : undefined,
+    sku: String(v.sku).trim().toUpperCase(),
+    barcode: v.barcode ? String(v.barcode).trim() : undefined,
     concentration: v.concentration || 'EDP',
     sizeMl: Number(v.sizeMl),
-    purchaseCost: Number(v.purchaseCost) || 0,
+    purchaseCost: optionalNumber(v.purchaseCost, 0),
     retailPrice: Number(v.retailPrice),
-    wholesalePrice: v.wholesalePrice != null ? Number(v.wholesalePrice) : undefined,
-    discountPrice: v.discountPrice != null ? Number(v.discountPrice) : undefined,
-    taxRate: v.taxRate != null ? Number(v.taxRate) : 18,
+    wholesalePrice: optionalNumber(v.wholesalePrice, undefined),
+    discountPrice: optionalNumber(v.discountPrice, undefined),
+    taxRate: optionalNumber(v.taxRate, 18),
     taxInclusive: v.taxInclusive ?? true,
-    minStock: v.minStock != null ? Number(v.minStock) : 5,
+    minStock: optionalNumber(v.minStock, 5),
     currentStock: 0,
-    avgCost: Number(v.purchaseCost) || 0,
+    avgCost: optionalNumber(v.purchaseCost, 0),
   });
 
   await variant.save();
@@ -239,9 +307,41 @@ export const addVariant = asyncHandler(async (req, res) => {
 
 export const updateVariant = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const variant = await ProductVariant.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
+  const allowed = [
+    'name',
+    'sku',
+    'barcode',
+    'concentration',
+    'sizeMl',
+    'purchaseCost',
+    'retailPrice',
+    'wholesalePrice',
+    'discountPrice',
+    'taxRate',
+    'taxInclusive',
+    'hsnCode',
+    'minStock',
+    'reorderQty',
+    'isActive',
+  ];
+
+  const variant = await ProductVariant.findById(id);
   if (!variant) throw ApiError.notFound('Variant not found');
 
+  for (const key of allowed) {
+    if (req.body[key] === undefined) continue;
+    if (key === 'wholesalePrice' || key === 'discountPrice') {
+      variant[key] = optionalNumber(req.body[key], undefined);
+    } else if (key === 'sku' && typeof req.body[key] === 'string') {
+      variant[key] = req.body[key].trim().toUpperCase();
+    } else if (key === 'barcode') {
+      variant[key] = req.body[key] ? String(req.body[key]).trim() : undefined;
+    } else {
+      variant[key] = req.body[key];
+    }
+  }
+
+  await variant.save();
   res.json({ success: true, message: 'Variant updated successfully', data: { variant } });
 });
 
@@ -252,7 +352,7 @@ export const searchVariants = asyncHandler(async (req, res) => {
       .sort({ updatedAt: -1 })
       .limit(60)
       .populate({ path: 'product', populate: { path: 'brand category' } });
-    return res.json({ success: true, data: { variants } });
+    return res.json({ success: true, data: { variants: variants.filter((v) => v.product) } });
   }
 
   const rx = new RegExp(escapeRegex(q), 'i');
@@ -281,7 +381,7 @@ export const searchVariants = asyncHandler(async (req, res) => {
     .limit(60)
     .populate({ path: 'product', populate: { path: 'brand category' } });
 
-  res.json({ success: true, data: { variants } });
+  res.json({ success: true, data: { variants: variants.filter((v) => v.product) } });
 });
 
 export const deleteProduct = asyncHandler(async (req, res) => {
@@ -289,6 +389,10 @@ export const deleteProduct = asyncHandler(async (req, res) => {
   const product = await Product.findById(id);
   if (!product) throw ApiError.notFound('Product not found');
 
+  const variants = await ProductVariant.find({ product: id }).select('_id');
+  const variantIds = variants.map((v) => v._id);
+
+  await StockLevel.deleteMany({ $or: [{ product: id }, { variant: { $in: variantIds } }] });
   await ProductVariant.deleteMany({ product: id });
   await Product.findByIdAndDelete(id);
 

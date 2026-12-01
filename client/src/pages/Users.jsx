@@ -1,37 +1,42 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck,
-  UserCheck,
   Plus,
-  Lock,
-  Mail,
-  Phone,
-  CheckCircle,
+  Search,
   X,
   Edit2,
   Trash2,
-  Key,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '../utils/toast';
 import api from '../services/api';
+import { useAuth } from '../contexts/useAuth';
+import ConfirmModal from '../components/ConfirmModal';
+import { TablePagination } from '../components/TableControls';
+import { paginateList } from '../utils/pagination';
+
+const INITIAL_USER_FORM = {
+  name: '',
+  email: '',
+  password: '',
+  role: '',
+  maxDiscountPercent: 10,
+};
 
 export default function Users() {
+  const { can } = useAuth();
   const [users, setUsers] = useState([]);
   const [roles, setRoles] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   // Add User Modal State
   const [showModal, setShowModal] = useState(false);
-  const [form, setForm] = useState({
-    name: '',
-    email: '',
-    password: '',
-    role: '',
-    maxDiscountPercent: 10,
-  });
+  const [createSaving, setCreateSaving] = useState(false);
+  const [form, setForm] = useState(INITIAL_USER_FORM);
 
   // Edit User Modal State
   const [editingUser, setEditingUser] = useState(null);
+  const [editSaving, setEditSaving] = useState(false);
   const [editForm, setEditForm] = useState({
     name: '',
     phone: '',
@@ -41,31 +46,101 @@ export default function Users() {
     password: '',
   });
 
-  const loadData = () => {
+  // Delete User Modal State
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+
+  // Search + row limit
+  const [userSearch, setUserSearch] = useState('');
+  const [userRowsPerPage, setUserRowsPerPage] = useState(10);
+  const [userPage, setUserPage] = useState(1);
+
+  const reloadData = useCallback(async () => {
     setLoading(true);
-    Promise.all([api.get('/users'), api.get('/roles')])
-      .then(([uRes, rRes]) => {
-        setUsers(uRes.data.data.items || []);
-        setRoles(rRes.data.data.roles || []);
-      })
-      .catch(() => toast.error('Failed to load user accounts'))
-      .finally(() => setLoading(false));
-  };
+    setError(null);
+    try {
+      const [uRes, rRes] = await Promise.all([api.get('/users'), api.get('/roles')]);
+      setUsers(uRes.data.data.items || []);
+      setRoles(rRes.data.data.roles || []);
+    } catch (err) {
+      const msg = err.response?.data?.error?.message || 'Failed to load user accounts';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    const controller = new AbortController();
+
+    async function fetchAll() {
+      try {
+        const [uRes, rRes] = await Promise.all([
+          api.get('/users', { signal: controller.signal }),
+          api.get('/roles', { signal: controller.signal }),
+        ]);
+        if (active) {
+          setUsers(uRes.data.data.items || []);
+          setRoles(rRes.data.data.roles || []);
+          setError(null);
+        }
+      } catch (err) {
+        if (active && err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          const msg = err.response?.data?.error?.message || 'Failed to load user accounts';
+          setError(msg);
+          toast.error(msg);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    fetchAll();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
+
+  const closeCreateModal = () => {
+    setShowModal(false);
+    setForm(INITIAL_USER_FORM);
+  };
 
   const handleCreate = async (e) => {
     e.preventDefault();
+    if (!form.name.trim() || !form.email.trim()) {
+      toast.error('Full name and work email are required.');
+      return;
+    }
+    if (form.password.trim().length < 8) {
+      toast.error('Password must be at least 8 characters long.');
+      return;
+    }
+    const maxDisc = Number(form.maxDiscountPercent);
+    if (!Number.isFinite(maxDisc) || maxDisc < 0 || maxDisc > 100) {
+      toast.error('Max cashier discount must be between 0% and 100%.');
+      return;
+    }
+
+    setCreateSaving(true);
     try {
-      await api.post('/users', form);
-      setShowModal(false);
-      setForm({ name: '', email: '', password: '', role: '', maxDiscountPercent: 10 });
+      await api.post('/users', {
+        name: form.name.trim(),
+        email: form.email.trim(),
+        password: form.password,
+        role: form.role || undefined,
+        maxDiscountPercent: maxDisc,
+      });
+      closeCreateModal();
       toast.success('Staff account created');
-      loadData();
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to create user');
+    } finally {
+      setCreateSaving(false);
     }
   };
 
@@ -75,7 +150,7 @@ export default function Users() {
       name: u.name || '',
       phone: u.phone || '',
       role: u.role?._id || u.role || '',
-      maxDiscountPercent: u.maxDiscountPercent != null ? u.maxDiscountPercent : 10,
+      maxDiscountPercent: u.maxDiscountPercent ?? u.role?.maxDiscountPercent ?? 10,
       status: u.status || 'active',
       password: '',
     });
@@ -84,157 +159,236 @@ export default function Users() {
   const handleUpdate = async (e) => {
     e.preventDefault();
     if (!editingUser) return;
+    if (!editForm.name.trim()) {
+      toast.error('Full name is required.');
+      return;
+    }
+    const maxDisc = Number(editForm.maxDiscountPercent);
+    if (!Number.isFinite(maxDisc) || maxDisc < 0 || maxDisc > 100) {
+      toast.error('Max discount must be between 0% and 100%.');
+      return;
+    }
+    const trimmedPassword = editForm.password.trim();
+    if (trimmedPassword.length > 0 && trimmedPassword.length < 8) {
+      toast.error('New password must be at least 8 characters.');
+      return;
+    }
+
+    setEditSaving(true);
     try {
       const payload = {
-        name: editForm.name,
-        phone: editForm.phone,
-        role: editForm.role || undefined,
-        maxDiscountPercent: Number(editForm.maxDiscountPercent),
-        status: editForm.status,
+        name: editForm.name.trim(),
+        phone: editForm.phone.trim(),
+        role: editingUser.isMasterAdmin ? undefined : (editForm.role || null),
+        maxDiscountPercent: maxDisc,
+        status: editingUser.isMasterAdmin ? 'active' : editForm.status,
       };
-      if (editForm.password && editForm.password.trim().length >= 8) {
-        payload.password = editForm.password.trim();
+      if (trimmedPassword.length >= 8) {
+        payload.password = trimmedPassword;
       }
 
       await api.put(`/users/${editingUser._id}`, payload);
       setEditingUser(null);
       toast.success('Staff account updated');
-      loadData();
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to update user');
+    } finally {
+      setEditSaving(false);
     }
   };
 
-  const handleDelete = async (id, name, isMasterAdmin) => {
-    if (isMasterAdmin) {
-      toast.error('Administrator account cannot be deleted');
-      return;
-    }
-    if (!window.confirm(`Are you sure you want to delete staff account "${name}"?`)) return;
-
+  const handleDeleteConfirm = async () => {
+    if (!deleteTarget) return;
+    setDeleteLoading(true);
     try {
-      await api.delete(`/users/${id}`);
-      toast.success(`Account for "${name}" deleted`);
-      loadData();
+      await api.delete(`/users/${deleteTarget._id}`);
+      toast.success(`Account for "${deleteTarget.name}" deleted`);
+      setDeleteTarget(null);
+      reloadData();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to delete user');
+    } finally {
+      setDeleteLoading(false);
     }
   };
 
   return (
-    <div className="space-y-5">
-      {/* Header — Clean & Simple */}
+    <div className="space-y-4">
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">
+          <h1 className="text-xl md:text-2xl font-bold text-slate-900">
             Staff & Users
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Manage staff members and access permissions.
+            Manage staff accounts, roles, discount thresholds, and system permissions.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowModal(true)}
-          className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Add Staff</span>
-        </button>
+        {can('users:create') && (
+          <button
+            type="button"
+            onClick={() => {
+              closeCreateModal();
+              setShowModal(true);
+            }}
+            className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer self-start sm:self-auto shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Staff</span>
+          </button>
+        )}
+      </div>
+
+      {/* Search */}
+      <div className="relative w-full max-w-md">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+        <input
+          type="text"
+          value={userSearch}
+          onChange={(e) => { setUserSearch(e.target.value); setUserPage(1); }}
+          placeholder="Search staff by name, email or role..."
+          className="w-full pl-8 pr-7 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600"
+        />
+        {userSearch && (
+          <button type="button" onClick={() => { setUserSearch(''); setUserPage(1); }} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {/* Users table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table aria-label="Staff User Accounts Table" className="w-full text-left text-xs text-slate-700">
-            <caption className="sr-only">Staff User Accounts and RBAC Permissions Table</caption>
-            <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200 font-semibold">
-              <tr>
-                <th scope="col" className="px-4 py-3">Staff User</th>
-                <th scope="col" className="px-4 py-3">Role</th>
-                <th scope="col" className="px-4 py-3 text-center">Discount Limit</th>
-                <th scope="col" className="px-4 py-3 text-center">Status</th>
-                <th scope="col" className="px-4 py-3 text-center">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan="5" className="text-center py-10 text-slate-400">Loading user accounts...</td>
-                </tr>
-              ) : users.length === 0 ? (
-                <tr>
-                  <td colSpan="5" className="text-center py-10 text-slate-400">No staff user accounts found.</td>
-                </tr>
-              ) : (
-                users.map((u) => (
-                  <tr key={u._id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">{u.name}</p>
-                      <p className="text-[10px] text-slate-400">{u.email}</p>
-                    </td>
-
-                    <td className="px-4 py-3">
-                      {u.isMasterAdmin ? (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700">
-                          Administrator
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700">
-                          {u.role?.name || 'Standard Staff'}
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3 text-center font-medium text-slate-700">
-                      {u.isMasterAdmin ? '100%' : `${u.maxDiscountPercent || u.role?.maxDiscountPercent || 10}%`}
-                    </td>
-
-                    <td className="px-4 py-3 text-center">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-medium uppercase ${
-                        u.status === 'active'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}>
-                        {u.status}
-                      </span>
-                    </td>
-
-                    <td className="px-4 py-3 text-center">
-                      <div className="flex items-center justify-center space-x-1">
-                        <button
-                          type="button"
-                          aria-label={`Edit staff account for ${u.name}`}
-                          onClick={() => openEditModal(u)}
-                          title="Edit"
-                          className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={u.isMasterAdmin}
-                          aria-label={`Delete staff account for ${u.name}`}
-                          onClick={() => handleDelete(u._id, u.name, u.isMasterAdmin)}
-                          title={u.isMasterAdmin ? 'Cannot delete Administrator' : 'Delete'}
-                          className={`p-1 rounded transition-colors ${
-                            u.isMasterAdmin
-                              ? 'text-slate-200 cursor-not-allowed'
-                              : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer'
-                          }`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
+      {(() => {
+        const filtU = users.filter(u => {
+          if (!userSearch.trim()) return true;
+          const q = userSearch.toLowerCase();
+          return (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.role?.name || '').toLowerCase().includes(q);
+        });
+        const { pagedItems: pagedU, totalPages: totalPgU, safePage: safePgU } = paginateList(filtU, userPage, userRowsPerPage);
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table aria-label="Staff User Accounts Table" className="w-full text-left text-xs text-slate-700">
+                <caption className="sr-only">Staff User Accounts and RBAC Permissions Table</caption>
+                <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[10px] border-b border-slate-200 font-semibold">
+                  <tr>
+                    <th scope="col" className="px-4 py-3">Staff User</th>
+                    <th scope="col" className="px-4 py-3">Role</th>
+                    <th scope="col" className="px-4 py-3 text-center">Discount Limit</th>
+                    <th scope="col" className="px-4 py-3 text-center">Status</th>
+                    <th scope="col" className="px-4 py-3 text-center">Actions</th>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan="5" className="text-center py-10 text-slate-400">
+                        <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+                        Loading user accounts...
+                      </td>
+                    </tr>
+                  ) : error ? (
+                    <tr>
+                      <td colSpan="5" className="text-center py-10 space-y-2">
+                        <p className="text-xs font-semibold text-rose-600">{error}</p>
+                        <button
+                          type="button"
+                          onClick={reloadData}
+                          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#0F172A] text-white cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      </td>
+                    </tr>
+                  ) : filtU.length === 0 ? (
+                    <tr>
+                      <td colSpan="5" className="text-center py-12">
+                        <ShieldCheck className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                        <p className="font-semibold text-slate-700">No Staff User Accounts Found</p>
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedU.map((u) => (
+                      <tr key={u._id} className="hover:bg-slate-50 transition-colors">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{u.name}</p>
+                          <p className="text-[10px] text-slate-400">{u.email}</p>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {u.isMasterAdmin ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700">
+                              Administrator
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700">
+                              {u.role?.name || 'Standard Staff'}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3 text-center font-medium text-slate-700">
+                          {u.isMasterAdmin ? '100%' : `${u.maxDiscountPercent ?? u.role?.maxDiscountPercent ?? 10}%`}
+                        </td>
+
+                        <td className="px-4 py-3 text-center">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-medium uppercase ${u.status === 'active'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-600'
+                            }`}>
+                            {u.status}
+                          </span>
+                        </td>
+
+                        <td className="px-4 py-3 text-center">
+                          <div className="flex items-center justify-center space-x-1">
+                            {can('users:edit') && (
+                              <button
+                                type="button"
+                                aria-label={`Edit staff account for ${u.name}`}
+                                onClick={() => openEditModal(u)}
+                                title="Edit"
+                                className="p-1 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {can('users:delete') && (
+                              <button
+                                type="button"
+                                disabled={u.isMasterAdmin}
+                                aria-label={`Delete staff account for ${u.name}`}
+                                onClick={() => setDeleteTarget(u)}
+                                title={u.isMasterAdmin ? 'Cannot delete Administrator' : 'Delete'}
+                                className={`p-1 rounded transition-colors ${u.isMasterAdmin
+                                  ? 'text-slate-200 cursor-not-allowed'
+                                  : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer'
+                                  }`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <TablePagination
+              safePage={safePgU}
+              totalPages={totalPgU}
+              totalItems={filtU.length}
+              rowsPerPage={userRowsPerPage}
+              onPageChange={setUserPage}
+              onRowsPerPageChange={(n) => { setUserRowsPerPage(n); setUserPage(1); }}
+              selectId="users-rows-per-page"
+            />
+          </div>
+        );
+      })()}
 
       {/* Add User Modal */}
       {showModal && (
@@ -242,7 +396,7 @@ export default function Users() {
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <h3 className="text-base font-bold text-slate-900">Create Staff Account</h3>
-              <button type="button" aria-label="Close create user modal" onClick={() => setShowModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+              <button type="button" aria-label="Close create user modal" onClick={closeCreateModal} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -322,7 +476,7 @@ export default function Users() {
                   max="100"
                   autoComplete="off"
                   value={form.maxDiscountPercent}
-                  onChange={(e) => setForm({ ...form, maxDiscountPercent: Number(e.target.value) })}
+                  onChange={(e) => setForm({ ...form, maxDiscountPercent: e.target.value })}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -330,16 +484,17 @@ export default function Users() {
               <div className="flex justify-end space-x-2 pt-2 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={closeCreateModal}
                   className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  disabled={createSaving}
+                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
-                  Create User
+                  {createSaving ? 'Creating...' : 'Create User'}
                 </button>
               </div>
             </form>
@@ -419,7 +574,7 @@ export default function Users() {
                     max="100"
                     autoComplete="off"
                     value={editForm.maxDiscountPercent}
-                    onChange={(e) => setEditForm({ ...editForm, maxDiscountPercent: Number(e.target.value) })}
+                    onChange={(e) => setEditForm({ ...editForm, maxDiscountPercent: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -428,9 +583,10 @@ export default function Users() {
                   <select
                     id="edit-user-status"
                     name="status"
+                    disabled={editingUser.isMasterAdmin}
                     value={editForm.status}
                     onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-500"
                   >
                     <option value="active">Active</option>
                     <option value="inactive">Inactive / Suspended</option>
@@ -462,15 +618,28 @@ export default function Users() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  disabled={editSaving}
+                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
-                  Save Changes
+                  {editSaving ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* Delete User Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Delete Staff Account?"
+        subtitle="Revoke portal access and remove this user account."
+        message={deleteTarget ? `${deleteTarget.name} (${deleteTarget.email})` : ''}
+        confirmLabel="Delete Account"
+        loading={deleteLoading}
+        onConfirm={handleDeleteConfirm}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

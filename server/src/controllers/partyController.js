@@ -49,7 +49,21 @@ export const createSupplier = asyncHandler(async (req, res) => {
 
 export const updateSupplier = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const supplier = await Supplier.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
+  const { name, company, contactPerson, phone, email, address, gstin, pan, paymentTermsDays, notes, isActive } = req.body;
+  const updateData = {};
+  if (name !== undefined) updateData.name = name;
+  if (company !== undefined) updateData.company = company;
+  if (contactPerson !== undefined) updateData.contactPerson = contactPerson;
+  if (phone !== undefined) updateData.phone = phone;
+  if (email !== undefined) updateData.email = email;
+  if (address !== undefined) updateData.address = address;
+  if (gstin !== undefined) updateData.gstin = gstin;
+  if (pan !== undefined) updateData.pan = pan;
+  if (paymentTermsDays !== undefined && paymentTermsDays !== '') updateData.paymentTermsDays = Number(paymentTermsDays);
+  if (notes !== undefined) updateData.notes = notes;
+  if (isActive !== undefined) updateData.isActive = isActive;
+
+  const supplier = await Supplier.findByIdAndUpdate(id, { $set: updateData }, { new: true, runValidators: true });
   if (!supplier) throw ApiError.notFound('Supplier not found');
 
   res.json({ success: true, message: 'Supplier updated successfully', data: { supplier } });
@@ -123,7 +137,24 @@ export const createCustomer = asyncHandler(async (req, res) => {
 
 export const updateCustomer = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const customer = await Customer.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
+  const { name, phone, email, type, group, gstin, billingAddress, shippingAddress, discountPercent, creditLimit, dateOfBirth, notes, preferences, isActive } = req.body;
+  const updateData = {};
+  if (name !== undefined) updateData.name = name;
+  if (phone !== undefined) updateData.phone = phone;
+  if (email !== undefined) updateData.email = email;
+  if (type !== undefined) updateData.type = type;
+  if (group !== undefined) updateData.group = group;
+  if (gstin !== undefined) updateData.gstin = gstin;
+  if (billingAddress !== undefined) updateData.billingAddress = billingAddress;
+  if (shippingAddress !== undefined) updateData.shippingAddress = shippingAddress;
+  if (discountPercent !== undefined && discountPercent !== '') updateData.discountPercent = Number(discountPercent);
+  if (creditLimit !== undefined && creditLimit !== '') updateData.creditLimit = Number(creditLimit);
+  if (dateOfBirth !== undefined) updateData.dateOfBirth = dateOfBirth ? new Date(dateOfBirth) : undefined;
+  if (notes !== undefined) updateData.notes = notes;
+  if (preferences !== undefined) updateData.preferences = preferences;
+  if (isActive !== undefined) updateData.isActive = isActive;
+
+  const customer = await Customer.findByIdAndUpdate(id, { $set: updateData }, { new: true, runValidators: true });
   if (!customer) throw ApiError.notFound('Customer not found');
 
   res.json({ success: true, message: 'Customer updated successfully', data: { customer } });

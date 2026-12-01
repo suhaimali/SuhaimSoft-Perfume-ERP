@@ -10,46 +10,59 @@ const api = axios.create({
 
 let refreshPromise = null;
 
+function clearAuthStorage() {
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
+  localStorage.removeItem('user');
+}
+
+function runSharedRefresh(refreshToken) {
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post('/api/v1/auth/refresh', { refreshToken })
+      .then((res) => {
+        const newTokens = res.data.data.tokens;
+        localStorage.setItem('access_token', newTokens.access);
+        localStorage.setItem('refresh_token', newTokens.refresh);
+        return newTokens.access;
+      })
+      .catch((err) => {
+        if (err.response?.status === 401 || err.response?.status === 403) {
+          clearAuthStorage();
+        }
+        return null;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
 // Request interceptor: check if access token is expired and proactively refresh it
 api.interceptors.request.use(async (config) => {
   let token = localStorage.getItem('access_token');
   const refreshToken = localStorage.getItem('refresh_token');
+  const isPublicAuth = config.url?.includes('/auth/login') || config.url?.includes('/auth/refresh');
 
-  // If access token is expired but refresh token exists, refresh before sending
-  if (token && isTokenExpired(token) && refreshToken && !config.url?.includes('/auth/')) {
-    if (!refreshPromise) {
-      refreshPromise = axios
-        .post('/api/v1/auth/refresh', { refreshToken })
-        .then((res) => {
-          const newTokens = res.data.data.tokens;
-          localStorage.setItem('access_token', newTokens.access);
-          localStorage.setItem('refresh_token', newTokens.refresh);
-          return newTokens.access;
-        })
-        .catch(() => {
-          localStorage.removeItem('access_token');
-          localStorage.removeItem('refresh_token');
-          localStorage.removeItem('user');
-          return null;
-        })
-        .finally(() => {
-          refreshPromise = null;
-        });
-    }
-
-    const refreshedToken = await refreshPromise;
-    if (refreshedToken) {
-      token = refreshedToken;
+  if (token && isTokenExpired(token) && !isPublicAuth) {
+    if (refreshToken && !isTokenExpired(refreshToken)) {
+      const refreshedToken = await runSharedRefresh(refreshToken);
+      token = refreshedToken || null;
+    } else {
+      token = null;
     }
   }
 
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  } else if (config.headers?.Authorization) {
+    delete config.headers.Authorization;
   }
   return config;
 });
 
-// Response interceptor: handle 401 fallback gracefully
+// Response interceptor: handle 401 fallback gracefully using shared refresh promise
 api.interceptors.response.use(
   (res) => res,
   async (error) => {
@@ -63,28 +76,15 @@ api.interceptors.response.use(
       original._retry = true;
       const refreshToken = localStorage.getItem('refresh_token');
       if (refreshToken && !isTokenExpired(refreshToken)) {
-        try {
-          const { data } = await axios.post('/api/v1/auth/refresh', { refreshToken });
-          const newAccess = data.data.tokens.access;
-          localStorage.setItem('access_token', newAccess);
-          localStorage.setItem('refresh_token', data.data.tokens.refresh);
+        const newAccess = await runSharedRefresh(refreshToken);
+        if (newAccess) {
           original.headers.Authorization = `Bearer ${newAccess}`;
           return api(original);
-        } catch {
-          localStorage.removeItem('access_token');
-          localStorage.removeItem('refresh_token');
-          localStorage.removeItem('user');
-          if (window.location.pathname !== '/login') {
-            window.location.href = '/login';
-          }
         }
-      } else {
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user');
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login';
-        }
+      }
+      clearAuthStorage();
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
       }
     }
     return Promise.reject(error);

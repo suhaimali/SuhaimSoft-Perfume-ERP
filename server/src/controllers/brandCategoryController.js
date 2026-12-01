@@ -12,6 +12,8 @@ export const getBrands = asyncHandler(async (req, res) => {
   }
   if (req.query.isActive !== undefined) {
     filter.isActive = req.query.isActive === 'true';
+  } else if (req.query.includeInactive !== 'true') {
+    filter.isActive = true;
   }
 
   const [brands, total] = await Promise.all([
@@ -54,7 +56,11 @@ export const getCategories = asyncHandler(async (req, res) => {
   const filter = {};
   if (req.query.type) filter.type = req.query.type;
   if (req.query.search) filter.name = new RegExp(escapeRegex(req.query.search), 'i');
-  if (req.query.isActive !== undefined) filter.isActive = req.query.isActive === 'true';
+  if (req.query.isActive !== undefined) {
+    filter.isActive = req.query.isActive === 'true';
+  } else if (req.query.includeInactive !== 'true') {
+    filter.isActive = true;
+  }
 
   const categories = await Category.find(filter).sort({ sortOrder: 1, name: 1 });
   res.json({ success: true, data: { categories } });
@@ -64,7 +70,14 @@ export const createCategory = asyncHandler(async (req, res) => {
   const { name, type, value, description, parent, sortOrder } = req.body;
   if (!name || !type) throw ApiError.badRequest('Category name and type are required');
 
-  const cat = new Category({ name, type, value, description, parent, sortOrder: Number(sortOrder) || 0 });
+  const cat = new Category({
+    name,
+    type,
+    value,
+    description,
+    parent: parent || undefined,
+    sortOrder: Number(sortOrder) || 0,
+  });
   await cat.save();
 
   res.status(201).json({ success: true, message: 'Category created successfully', data: { category: cat } });
@@ -72,7 +85,9 @@ export const createCategory = asyncHandler(async (req, res) => {
 
 export const updateCategory = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const cat = await Category.findByIdAndUpdate(id, req.body, { new: true, runValidators: true });
+  const payload = { ...req.body };
+  if (payload.parent === '') payload.parent = undefined;
+  const cat = await Category.findByIdAndUpdate(id, payload, { new: true, runValidators: true });
   if (!cat) throw ApiError.notFound('Category not found');
 
   res.json({ success: true, message: 'Category updated successfully', data: { category: cat } });

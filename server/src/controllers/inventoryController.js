@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { StockLevel, InventoryTransaction, StockTransfer, StockCount, ProductVariant, Warehouse } from '../models/index.js';
+import { StockLevel, InventoryTransaction, StockTransfer, ProductVariant } from '../models/index.js';
 import { ApiError, asyncHandler } from '../utils/ApiError.js';
 import { parsePagination, paged, dateRange } from '../utils/helpers.js';
 import { adjustStock } from '../services/inventoryService.js';
@@ -59,8 +59,13 @@ export const createAdjustment = asyncHandler(async (req, res) => {
 
   // Adjustments out must be negative quantity, in positive
   let adjQty = Number(quantity);
-  if (['adjustment_out', 'damaged', 'leaked', 'lost', 'expired'].includes(type) && adjQty > 0) {
-    adjQty = -adjQty;
+  if (!Number.isFinite(adjQty) || adjQty === 0) {
+    throw ApiError.badRequest('Quantity must be a non-zero number');
+  }
+  if (type === 'adjustment_in') {
+    adjQty = Math.abs(adjQty);
+  } else {
+    adjQty = -Math.abs(adjQty);
   }
 
   const result = await adjustStock({
@@ -107,7 +112,7 @@ export const createTransfer = asyncHandler(async (req, res) => {
       if (!variant) throw ApiError.badRequest(`Variant not found: ${item.variantId}`);
 
       const qty = Number(item.quantity);
-      if (qty <= 0) throw ApiError.badRequest('Quantity must be greater than 0');
+      if (!Number.isFinite(qty) || qty <= 0) throw ApiError.badRequest('Quantity must be greater than 0');
 
       // Deduct from source warehouse
       await adjustStock({
@@ -192,10 +197,16 @@ export const updateStockLevel = asyncHandler(async (req, res) => {
   }
 
   const oldQty = stockLevel.quantity;
-  const newQty = quantity != null ? Number(quantity) : oldQty;
+  const newQty = quantity != null && quantity !== '' ? Number(quantity) : oldQty;
+  if (!Number.isFinite(newQty) || newQty < 0) {
+    throw ApiError.badRequest('Quantity must be a non-negative number');
+  }
   const diff = newQty - oldQty;
 
   if (diff !== 0) {
+    if (!stockLevel.variant) {
+      throw ApiError.badRequest('Cannot adjust quantity because the linked product variant no longer exists');
+    }
     await adjustStock({
       variantId: stockLevel.variant._id,
       warehouseId: stockLevel.warehouse,
@@ -207,12 +218,17 @@ export const updateStockLevel = asyncHandler(async (req, res) => {
     });
   }
 
-  if (batchNo !== undefined) stockLevel.batchNo = batchNo;
-  if (expiryDate !== undefined) stockLevel.expiryDate = expiryDate ? new Date(expiryDate) : null;
+  // Apply metadata updates without overwriting the freshly adjusted quantity!
+  const metaUpdate = {};
+  if (batchNo !== undefined) metaUpdate.batchNo = batchNo;
+  if (expiryDate !== undefined) metaUpdate.expiryDate = expiryDate ? new Date(expiryDate) : null;
   if (warehouseId && String(warehouseId) !== String(stockLevel.warehouse)) {
-    stockLevel.warehouse = warehouseId;
+    metaUpdate.warehouse = warehouseId;
   }
-  await stockLevel.save();
+
+  if (Object.keys(metaUpdate).length > 0) {
+    await StockLevel.findByIdAndUpdate(id, { $set: metaUpdate }, { runValidators: true });
+  }
 
   await logAudit({
     user: req.user,
@@ -225,7 +241,7 @@ export const updateStockLevel = asyncHandler(async (req, res) => {
 
   const updated = await StockLevel.findById(id)
     .populate('warehouse')
-    .populate({ path: 'variant', populate: { path: 'product brand' } });
+    .populate({ path: 'variant', populate: { path: 'product', populate: { path: 'brand' } } });
 
   res.json({ success: true, message: 'Stock level updated successfully', data: { stockLevel: updated } });
 });
@@ -237,12 +253,12 @@ export const deleteStockLevel = asyncHandler(async (req, res) => {
     throw ApiError.notFound('Stock level record not found');
   }
 
-  if (stockLevel.quantity > 0) {
+  if (stockLevel.quantity !== 0 && stockLevel.variant) {
     await adjustStock({
       variantId: stockLevel.variant._id,
       warehouseId: stockLevel.warehouse,
       quantity: -stockLevel.quantity,
-      type: 'adjustment_out',
+      type: stockLevel.quantity > 0 ? 'adjustment_out' : 'adjustment_in',
       reason: `Stock level record deleted by user (${stockLevel.quantity} units cleared)`,
       batchNo: stockLevel.batchNo,
       user: req.user,
@@ -294,16 +310,43 @@ export const deleteMovement = asyncHandler(async (req, res) => {
   const tx = await InventoryTransaction.findById(id);
   if (!tx) throw ApiError.notFound('Movement record not found');
 
-  // Reverse stock impact if variant & warehouse exist
-  if (tx.quantity && tx.variant && tx.warehouse) {
-    const stockLevel = await StockLevel.findOne({ variant: tx.variant, warehouse: tx.warehouse });
-    if (stockLevel) {
-      stockLevel.quantity = Math.max(0, stockLevel.quantity - tx.quantity);
-      await stockLevel.save();
-    }
-  }
+  const session = await mongoose.startSession();
+  session.startTransaction();
 
-  await InventoryTransaction.findByIdAndDelete(id);
+  try {
+    // Reverse stock impact on both matching StockLevel and ProductVariant.currentStock
+    if (tx.quantity && tx.variant && tx.warehouse) {
+      let stockLevel = await StockLevel.findOne({
+        variant: tx.variant,
+        warehouse: tx.warehouse,
+        batchNo: tx.batchNo || '',
+      }).session(session);
+      if (!stockLevel) {
+        stockLevel = await StockLevel.findOne({ variant: tx.variant, warehouse: tx.warehouse }).session(session);
+      }
+
+      if (stockLevel) {
+        const prevQty = stockLevel.quantity;
+        stockLevel.quantity = Math.max(0, prevQty - tx.quantity);
+        const actualDelta = stockLevel.quantity - prevQty;
+        await stockLevel.save({ session });
+
+        const variant = await ProductVariant.findById(tx.variant).session(session);
+        if (variant) {
+          variant.currentStock = Math.max(0, (variant.currentStock || 0) + actualDelta);
+          await variant.save({ session });
+        }
+      }
+    }
+
+    await InventoryTransaction.findByIdAndDelete(id).session(session);
+    await session.commitTransaction();
+    session.endSession();
+  } catch (err) {
+    await session.abortTransaction();
+    session.endSession();
+    throw err;
+  }
 
   await logAudit({
     user: req.user,
@@ -316,4 +359,3 @@ export const deleteMovement = asyncHandler(async (req, res) => {
 
   res.json({ success: true, message: 'Movement record deleted successfully' });
 });
-

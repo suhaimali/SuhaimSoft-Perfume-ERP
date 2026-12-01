@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { Payment, Sale, Purchase, Customer, Supplier, CashClosing, Expense } from '../models/index.js';
+import { Payment, Sale, Purchase, Customer, Supplier, Expense, Branch } from '../models/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getNextSequence } from './sequenceService.js';
 import { round2, startOfDay, endOfDay } from '../utils/helpers.js';
@@ -13,7 +13,15 @@ export async function recordCustomerPayment({ customerId, amount, method, refere
     if (!customer) throw ApiError.notFound('Customer not found');
 
     const numAmount = round2(Number(amount));
-    if (numAmount <= 0) throw ApiError.badRequest('Payment amount must be greater than 0');
+    if (!Number.isFinite(numAmount) || numAmount <= 0) {
+      throw ApiError.badRequest('Payment amount must be greater than 0');
+    }
+
+    let resolvedBranchId = branchId || customer.branch;
+    if (!resolvedBranchId) {
+      const defaultBranch = (await Branch.findOne({ isDefault: true }).session(session)) || (await Branch.findOne().session(session));
+      resolvedBranchId = defaultBranch?._id;
+    }
 
     const allocations = [];
     let remaining = numAmount;
@@ -21,6 +29,9 @@ export async function recordCustomerPayment({ customerId, amount, method, refere
     if (saleId) {
       const sale = await Sale.findById(saleId).session(session);
       if (!sale) throw ApiError.notFound('Sale invoice not found');
+      if (sale.customer && String(sale.customer) !== String(customerId)) {
+        throw ApiError.badRequest('Sale invoice does not belong to the selected customer');
+      }
       if (sale.balanceDue <= 0) throw ApiError.badRequest('Invoice has no outstanding balance');
 
       const payAmt = Math.min(remaining, sale.balanceDue);
@@ -33,7 +44,7 @@ export async function recordCustomerPayment({ customerId, amount, method, refere
       remaining = round2(remaining - payAmt);
     } else {
       // Auto-allocate against oldest unpaid sales for this customer
-      const unpaidSales = await Sale.find({ customer: customerId, balanceDue: { $gt: 0 } })
+      const unpaidSales = await Sale.find({ customer: customerId, balanceDue: { $gt: 0 }, status: { $ne: 'cancelled' } })
         .sort({ saleDate: 1 })
         .session(session);
 
@@ -63,7 +74,7 @@ export async function recordCustomerPayment({ customerId, amount, method, refere
       amount: numAmount,
       reference,
       customer: customer._id,
-      branch: branchId || customer.branch,
+      branch: resolvedBranchId,
       allocations,
       notes,
       createdBy: user?._id || user?.id,
@@ -89,7 +100,15 @@ export async function recordSupplierPayment({ supplierId, amount, method, refere
     if (!supplier) throw ApiError.notFound('Supplier not found');
 
     const numAmount = round2(Number(amount));
-    if (numAmount <= 0) throw ApiError.badRequest('Payment amount must be greater than 0');
+    if (!Number.isFinite(numAmount) || numAmount <= 0) {
+      throw ApiError.badRequest('Payment amount must be greater than 0');
+    }
+
+    let resolvedBranchId = branchId;
+    if (!resolvedBranchId) {
+      const defaultBranch = (await Branch.findOne({ isDefault: true }).session(session)) || (await Branch.findOne().session(session));
+      resolvedBranchId = defaultBranch?._id;
+    }
 
     const allocations = [];
     let remaining = numAmount;
@@ -97,6 +116,9 @@ export async function recordSupplierPayment({ supplierId, amount, method, refere
     if (purchaseId) {
       const po = await Purchase.findById(purchaseId).session(session);
       if (!po) throw ApiError.notFound('Purchase order not found');
+      if (String(po.supplier) !== String(supplierId)) {
+        throw ApiError.badRequest('Purchase order does not belong to the selected supplier');
+      }
       if (po.balanceDue <= 0) throw ApiError.badRequest('Purchase order has no outstanding balance');
 
       const payAmt = Math.min(remaining, po.balanceDue);
@@ -109,7 +131,7 @@ export async function recordSupplierPayment({ supplierId, amount, method, refere
       remaining = round2(remaining - payAmt);
     } else {
       // Auto-allocate against oldest unpaid purchases
-      const unpaidPOs = await Purchase.find({ supplier: supplierId, balanceDue: { $gt: 0 } })
+      const unpaidPOs = await Purchase.find({ supplier: supplierId, balanceDue: { $gt: 0 }, status: { $ne: 'cancelled' } })
         .sort({ orderDate: 1 })
         .session(session);
 
@@ -139,7 +161,7 @@ export async function recordSupplierPayment({ supplierId, amount, method, refere
       amount: numAmount,
       reference,
       supplier: supplier._id,
-      branch: branchId,
+      branch: resolvedBranchId,
       allocations,
       notes,
       createdBy: user?._id || user?.id,
@@ -207,7 +229,7 @@ export async function calculateDailyCashSummary({ branchId, date = new Date() })
     cashIn: round2(cashIn),
     cashOut: round2(cashOut),
     expensesCash: round2(expensesCash),
-    expectedCash: Math.max(0, expectedCash),
+    expectedCash,
     byMethod: Object.values(methodMap).map((v) => ({
       method: v.method,
       amountIn: round2(v.amountIn),

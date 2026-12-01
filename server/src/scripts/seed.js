@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import bcrypt from 'bcryptjs';
 import {
   User,
@@ -15,13 +16,14 @@ import {
   Expense,
   Counter,
   Employee,
+  Sale,
 } from '../models/index.js';
 import { DEFAULT_ROLES } from '../config/permissions.js';
+import { config } from '../config/env.js';
+import { connectDB, disconnectDB } from '../config/db.js';
 import { adjustStock } from '../services/inventoryService.js';
 import { processSale } from '../services/saleService.js';
-import { receivePurchaseItems } from '../services/purchaseService.js';
 import { getNextSequence } from '../services/sequenceService.js';
-import { Purchase } from '../models/Transaction.js';
 import { logger } from '../utils/logger.js';
 
 export async function seedDatabase() {
@@ -96,19 +98,19 @@ export async function seedDatabase() {
   const cashierRole = await Role.findOne({ slug: 'cashier' });
 
   // 4. Master Admin User
-  let masterAdmin = await User.findOne({ email: 'admin@suhaimsoft.com' });
+  let masterAdmin = await User.findOne({ email: config.admin.email });
   if (!masterAdmin) {
-    const passwordHash = await bcrypt.hash('Admin@12345', 10);
+    const passwordHash = await bcrypt.hash(config.admin.password, 10);
     masterAdmin = await User.create({
-      name: 'Suhaim Ali VP',
-      email: 'admin@suhaimsoft.com',
+      name: config.admin.name,
+      email: config.admin.email,
       passwordHash,
       phone: '+91 98765 00001',
       isMasterAdmin: true,
       branch: branch._id,
       status: 'active',
     });
-    logger.info('Created Master Admin: admin@suhaimsoft.com / Admin@12345');
+    logger.info(`Created Master Admin: ${config.admin.email} / ${config.admin.password}`);
   }
 
   // Staff accounts
@@ -221,7 +223,7 @@ export async function seedDatabase() {
     });
   }
 
-  let wholesaleClient = await Customer.findOne({ company: 'Royal Palace Boutique' });
+  let wholesaleClient = await Customer.findOne({ code: 'CUS-00003' });
   if (!wholesaleClient) {
     wholesaleClient = await Customer.create({
       code: 'CUS-00003',
@@ -234,6 +236,13 @@ export async function seedDatabase() {
       totalSpent: 320000,
     });
   }
+
+  // Sync sequence counters past hardcoded seed codes so new records never hit duplicate-key 409 errors
+  await Promise.all([
+    Counter.findByIdAndUpdate('supplierPrefix', { $max: { seq: 2 } }, { upsert: true }),
+    Counter.findByIdAndUpdate('customerPrefix', { $max: { seq: 3 } }, { upsert: true }),
+    Counter.findByIdAndUpdate('employeePrefix', { $max: { seq: 3 } }, { upsert: true }),
+  ]);
 
   // 9. Perfume Products & Variants
   const productsCatalog = [
@@ -407,8 +416,9 @@ export async function seedDatabase() {
     });
   }
 
-  // 11. Sample completed POS Sale
-  const existingSale = await ProductVariant.findOne({ sku: 'CRD-AVN-100ML' });
+  // 11. Sample completed POS Sale (idempotent — only create if no sales exist yet)
+  const saleCount = await Sale.countDocuments();
+  const existingSale = saleCount === 0 ? await ProductVariant.findOne({ sku: 'CRD-AVN-100ML' }) : null;
   if (existingSale && existingSale.currentStock > 2) {
     try {
       await processSale({
@@ -554,4 +564,16 @@ export async function seedDatabase() {
   }
 
   logger.info('Database seeded successfully with realistic perfume business records.');
+}
+
+// Allow running directly via `npm run seed`
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  connectDB()
+    .then(() => seedDatabase())
+    .then(() => disconnectDB())
+    .then(() => process.exit(0))
+    .catch((err) => {
+      logger.error('Seeding failed:', err);
+      process.exit(1);
+    });
 }

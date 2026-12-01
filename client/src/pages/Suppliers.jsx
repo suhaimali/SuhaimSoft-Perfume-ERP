@@ -1,90 +1,153 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Truck,
   Plus,
-  Phone,
-  Mail,
-  Building,
-  DollarSign,
   Search,
   X,
   Edit2,
   Trash2,
   FileText,
-  CreditCard,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '../utils/toast';
 import api from '../services/api';
+import { useAuth } from '../contexts/useAuth';
+import ConfirmModal from '../components/ConfirmModal';
+import { TablePagination } from '../components/TableControls';
+import { paginateList } from '../utils/pagination';
+
+const INITIAL_SUPPLIER_FORM = {
+  name: '',
+  company: '',
+  contactPerson: '',
+  phone: '',
+  email: '',
+  gstin: '',
+  paymentTermsDays: 30,
+  openingBalance: 0,
+  notes: '',
+};
 
 export default function Suppliers() {
+  const { can } = useAuth();
   const [suppliers, setSuppliers] = useState([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   // Add Modal State
   const [showModal, setShowModal] = useState(false);
-  const [formData, setFormData] = useState({
-    name: '',
-    company: '',
-    contactPerson: '',
-    phone: '',
-    email: '',
-    gstin: '',
-    paymentTermsDays: 30,
-    openingBalance: 0,
-    notes: '',
-  });
+  const [createSaving, setCreateSaving] = useState(false);
+  const [formData, setFormData] = useState(INITIAL_SUPPLIER_FORM);
 
   // Edit Modal State
   const [editingSupplier, setEditingSupplier] = useState(null);
-  const [editFormData, setEditFormData] = useState({
-    name: '',
-    company: '',
-    contactPerson: '',
-    phone: '',
-    email: '',
-    gstin: '',
-    paymentTermsDays: 30,
-    notes: '',
-  });
+  const [editSaving, setEditSaving] = useState(false);
+  const [editFormData, setEditFormData] = useState(INITIAL_SUPPLIER_FORM);
+
+  // Delete Modal
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
 
   // Ledger Modal State
   const [ledgerSupplier, setLedgerSupplier] = useState(null);
   const [ledgerData, setLedgerData] = useState({ purchases: [], payments: [] });
   const [ledgerLoading, setLedgerLoading] = useState(false);
 
-  const loadSuppliers = () => {
-    setLoading(true);
-    api.get(`/suppliers?limit=100&search=${encodeURIComponent(search)}`)
-      .then((res) => setSuppliers(res.data.data.items || []))
-      .catch(() => toast.error('Failed to load supplier accounts'))
-      .finally(() => setLoading(false));
-  };
+  // Row limit
+  const [supRowsPerPage, setSupRowsPerPage] = useState(10);
+  const [supPage, setSupPage] = useState(1);
 
   useEffect(() => {
-    loadSuppliers();
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setSupPage(1);
+    }, 250);
+    return () => clearTimeout(timer);
   }, [search]);
+
+  const reloadSuppliers = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.get(`/suppliers?limit=100&search=${encodeURIComponent(debouncedSearch.trim())}`);
+      setSuppliers(res.data.data.items || []);
+    } catch (err) {
+      const msg = err.response?.data?.error?.message || 'Failed to load supplier accounts';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedSearch]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    async function fetchSuppliers() {
+      try {
+        const res = await api.get(`/suppliers?limit=100&search=${encodeURIComponent(debouncedSearch.trim())}`, {
+          signal: controller.signal,
+        });
+        if (active) {
+          setSuppliers(res.data.data.items || []);
+          setError(null);
+        }
+      } catch (err) {
+        if (active && err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          const msg = err.response?.data?.error?.message || 'Failed to load supplier accounts';
+          setError(msg);
+          toast.error(msg);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    fetchSuppliers();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [debouncedSearch]);
+
+  const closeCreateModal = () => {
+    setShowModal(false);
+    setFormData(INITIAL_SUPPLIER_FORM);
+  };
 
   const handleCreate = async (e) => {
     e.preventDefault();
+    if (!formData.name.trim()) {
+      toast.error('Supplier / vendor name is required.');
+      return;
+    }
+    if (Number(formData.paymentTermsDays) < 0) {
+      toast.error('Payment terms days cannot be negative.');
+      return;
+    }
+
+    setCreateSaving(true);
     try {
-      await api.post('/suppliers', formData);
-      setShowModal(false);
-      setFormData({
-        name: '',
-        company: '',
-        contactPerson: '',
-        phone: '',
-        email: '',
-        gstin: '',
-        paymentTermsDays: 30,
-        openingBalance: 0,
-        notes: '',
+      await api.post('/suppliers', {
+        ...formData,
+        name: formData.name.trim(),
+        company: formData.company.trim(),
+        contactPerson: formData.contactPerson.trim(),
+        phone: formData.phone.trim(),
+        email: formData.email.trim(),
+        gstin: formData.gstin.trim().toUpperCase(),
+        paymentTermsDays: Number(formData.paymentTermsDays) || 30,
+        openingBalance: Number(formData.openingBalance) || 0,
       });
+      closeCreateModal();
       toast.success('Supplier account created');
-      loadSuppliers();
+      reloadSuppliers();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to create supplier');
+    } finally {
+      setCreateSaving(false);
     }
   };
 
@@ -97,7 +160,7 @@ export default function Suppliers() {
       phone: s.phone || '',
       email: s.email || '',
       gstin: s.gstin || '',
-      paymentTermsDays: s.paymentTermsDays || 30,
+      paymentTermsDays: s.paymentTermsDays ?? 30,
       notes: s.notes || '',
     });
   };
@@ -105,29 +168,55 @@ export default function Suppliers() {
   const handleUpdate = async (e) => {
     e.preventDefault();
     if (!editingSupplier) return;
+    if (!editFormData.name.trim()) {
+      toast.error('Supplier / vendor name is required.');
+      return;
+    }
+    if (Number(editFormData.paymentTermsDays) < 0) {
+      toast.error('Payment terms days cannot be negative.');
+      return;
+    }
+
+    setEditSaving(true);
     try {
-      await api.put(`/suppliers/${editingSupplier._id}`, editFormData);
+      await api.put(`/suppliers/${editingSupplier._id}`, {
+        name: editFormData.name.trim(),
+        company: editFormData.company.trim(),
+        contactPerson: editFormData.contactPerson.trim(),
+        phone: editFormData.phone.trim(),
+        email: editFormData.email.trim(),
+        gstin: editFormData.gstin.trim().toUpperCase(),
+        paymentTermsDays: Number(editFormData.paymentTermsDays) || 30,
+        notes: editFormData.notes.trim(),
+      });
       setEditingSupplier(null);
       toast.success('Supplier details updated');
-      loadSuppliers();
+      reloadSuppliers();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to update supplier');
+    } finally {
+      setEditSaving(false);
     }
   };
 
-  const handleDelete = async (id, name) => {
-    if (!window.confirm(`Are you sure you want to delete supplier account "${name}"?`)) return;
+  const handleDeleteConfirm = async () => {
+    if (!deleteTarget) return;
+    setDeleteLoading(true);
     try {
-      await api.delete(`/suppliers/${id}`);
-      toast.success(`Supplier "${name}" deleted`);
-      loadSuppliers();
+      await api.delete(`/suppliers/${deleteTarget._id}`);
+      toast.success(`Supplier "${deleteTarget.name}" deleted`);
+      setDeleteTarget(null);
+      reloadSuppliers();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Failed to delete supplier');
+    } finally {
+      setDeleteLoading(false);
     }
   };
 
   const openLedger = async (s) => {
     setLedgerSupplier(s);
+    setLedgerData({ purchases: [], payments: [] });
     setLedgerLoading(true);
     try {
       const res = await api.get(`/suppliers/${s._id}/ledger`);
@@ -139,27 +228,34 @@ export default function Suppliers() {
     }
   };
 
+  const { pagedItems: pagedSup, totalItems: totalSup, totalPages: supTotalPages, safePage: supSafePage } = paginateList(suppliers, supPage, supRowsPerPage);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-slate-200">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-slate-900 flex items-center space-x-2">
-            <span>Supplier & Vendor Accounts</span>
+          <h1 className="text-xl md:text-2xl font-bold text-slate-900">
+            Supplier & Vendor Accounts
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             Fragrance essence distillers, bottle manufacturers, packaging suppliers, and outstanding payables.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowModal(true)}
-          className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add New Supplier</span>
-        </button>
+        {can('suppliers:create') && (
+          <button
+            type="button"
+            onClick={() => {
+              closeCreateModal();
+              setShowModal(true);
+            }}
+            className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all cursor-pointer self-start sm:self-auto shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add New Supplier</span>
+          </button>
+        )}
       </div>
 
       {/* Search */}
@@ -175,11 +271,21 @@ export default function Suppliers() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search by supplier name, company, or code..."
-          className="w-full pl-9 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600 shadow-xs"
+          className="w-full pl-9 pr-8 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600 shadow-xs"
         />
+        {search && (
+          <button
+            type="button"
+            aria-label="Clear supplier search"
+            onClick={() => setSearch('')}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
-      {/* SUPPLIERS DATA TABLE WITH ACTION BUTTONS */}
+      {/* Suppliers Table */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table aria-label="Supplier and Vendor Accounts Table" className="w-full text-left text-xs text-slate-700">
@@ -199,28 +305,42 @@ export default function Suppliers() {
               {loading ? (
                 <tr>
                   <td colSpan="7" className="py-12 text-center text-slate-400">
+                    <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
                     Loading supplier accounts...
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan="7" className="py-12 text-center space-y-2">
+                    <p className="text-xs font-semibold text-rose-600">{error}</p>
+                    <button
+                      type="button"
+                      onClick={reloadSuppliers}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#0F172A] text-white cursor-pointer"
+                    >
+                      Retry
+                    </button>
                   </td>
                 </tr>
               ) : suppliers.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="py-12 text-center text-slate-400">
-                    No supplier accounts found. Click "+ Add New Supplier" above.
+                  <td colSpan="7" className="py-14 text-center">
+                    <Truck className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                    <p className="font-semibold text-slate-700">No Supplier Accounts Found</p>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {search ? 'Try clearing your search filter.' : 'Click "Add New Supplier" above to register a vendor.'}
+                    </p>
                   </td>
                 </tr>
               ) : (
-                suppliers.map((s) => (
+                pagedSup.map((s) => (
                   <tr key={s._id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3.5 px-4 font-mono font-bold text-slate-600">
-                      {s.code}
-                    </td>
+                    <td className="py-3.5 px-4 font-mono font-bold text-slate-600">{s.code}</td>
                     <td className="py-3.5 px-4">
                       <div className="font-bold text-slate-900">{s.name}</div>
                       {s.contactPerson && <div className="text-[11px] text-slate-500">Contact: {s.contactPerson}</div>}
                     </td>
-                    <td className="py-3.5 px-4 font-semibold text-blue-600">
-                      {s.company || 'Distributor'}
-                    </td>
+                    <td className="py-3.5 px-4 font-semibold text-blue-600">{s.company || 'Distributor'}</td>
                     <td className="py-3.5 px-4">
                       <div className="text-slate-800 font-mono font-medium">{s.phone || '—'}</div>
                       {s.email && <div className="text-[11px] text-slate-500">{s.email}</div>}
@@ -244,24 +364,28 @@ export default function Suppliers() {
                         >
                           <FileText className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          aria-label={`Edit supplier ${s.name}`}
-                          onClick={() => openEditModal(s)}
-                          title="Edit Supplier"
-                          className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete supplier ${s.name}`}
-                          onClick={() => handleDelete(s._id, s.name)}
-                          title="Delete Supplier"
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {can('suppliers:edit') && (
+                          <button
+                            type="button"
+                            aria-label={`Edit supplier ${s.name}`}
+                            onClick={() => openEditModal(s)}
+                            title="Edit Supplier"
+                            className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {can('suppliers:delete') && (
+                          <button
+                            type="button"
+                            aria-label={`Delete supplier ${s.name}`}
+                            onClick={() => setDeleteTarget(s)}
+                            title="Delete Supplier"
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -270,6 +394,15 @@ export default function Suppliers() {
             </tbody>
           </table>
         </div>
+        <TablePagination
+          safePage={supSafePage}
+          totalPages={supTotalPages}
+          totalItems={totalSup}
+          rowsPerPage={supRowsPerPage}
+          onPageChange={setSupPage}
+          onRowsPerPageChange={(n) => { setSupRowsPerPage(n); setSupPage(1); }}
+          selectId="suppliers-rows-per-page"
+        />
       </div>
 
       {/* Add Supplier Modal */}
@@ -278,7 +411,12 @@ export default function Suppliers() {
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <h3 className="text-base font-bold text-slate-900">Add New Supplier Account</h3>
-              <button type="button" aria-label="Close add supplier modal" onClick={() => setShowModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+              <button
+                type="button"
+                aria-label="Close add supplier modal"
+                onClick={closeCreateModal}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -377,9 +515,10 @@ export default function Suppliers() {
                     id="add-supplier-terms"
                     name="paymentTermsDays"
                     type="number"
+                    min="0"
                     autoComplete="off"
                     value={formData.paymentTermsDays}
-                    onChange={(e) => setFormData({ ...formData, paymentTermsDays: Number(e.target.value) })}
+                    onChange={(e) => setFormData({ ...formData, paymentTermsDays: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -388,16 +527,17 @@ export default function Suppliers() {
               <div className="flex justify-end space-x-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={closeCreateModal}
                   className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  disabled={createSaving}
+                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
-                  Create Supplier
+                  {createSaving ? 'Creating...' : 'Create Supplier'}
                 </button>
               </div>
             </form>
@@ -507,9 +647,10 @@ export default function Suppliers() {
                     id="edit-supplier-terms"
                     name="paymentTermsDays"
                     type="number"
+                    min="0"
                     autoComplete="off"
                     value={editFormData.paymentTermsDays}
-                    onChange={(e) => setEditFormData({ ...editFormData, paymentTermsDays: Number(e.target.value) })}
+                    onChange={(e) => setEditFormData({ ...editFormData, paymentTermsDays: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -525,9 +666,10 @@ export default function Suppliers() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer"
+                  disabled={editSaving}
+                  className="px-5 py-2 rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                 >
-                  Save Changes
+                  {editSaving ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
@@ -535,7 +677,7 @@ export default function Suppliers() {
         </div>
       )}
 
-      {/* Supplier Ledger & Purchase History Modal */}
+      {/* Supplier Ledger & History Modal */}
       {ledgerSupplier && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full p-6 shadow-2xl max-h-[85vh] flex flex-col">
@@ -569,46 +711,86 @@ export default function Suppliers() {
               </div>
             </div>
 
-            {/* Invoices & Purchase Orders Table */}
+            {/* Purchase Orders & Payouts */}
             <div className="flex-1 overflow-y-auto min-h-[220px]">
               {ledgerLoading ? (
                 <div className="py-12 text-center text-xs text-slate-400">Loading supplier purchase orders...</div>
               ) : (
-                <div className="space-y-4">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Purchase Orders (PO)</h4>
-                  {ledgerData.purchases?.length === 0 ? (
-                    <p className="text-xs text-slate-400 italic">No purchase history recorded for this vendor.</p>
-                  ) : (
-                    <table aria-label="Supplier Purchase Orders History Table" className="w-full text-left text-xs text-slate-700 border-collapse">
-                      <caption className="sr-only">Purchase Orders History for Supplier</caption>
-                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-500">
-                        <tr>
-                          <th scope="col" className="py-2 px-3">PO Number</th>
-                          <th scope="col" className="py-2 px-3">Date</th>
-                          <th scope="col" className="py-2 px-3 text-right">Order Total</th>
-                          <th scope="col" className="py-2 px-3 text-center">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {ledgerData.purchases?.map((po) => (
-                          <tr key={po._id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3 font-mono font-bold text-blue-600">{po.poNumber}</td>
-                            <td className="py-2.5 px-3 text-slate-600">
-                              {po.orderDate ? new Date(po.orderDate).toLocaleDateString('en-IN') : '—'}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-900">
-                              ₹{(po.grandTotal || 0).toLocaleString('en-IN')}
-                            </td>
-                            <td className="py-2.5 px-3 text-center">
-                              <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-blue-50 text-blue-700 border border-blue-200">
-                                {po.status || 'Received'}
-                              </span>
-                            </td>
+                <div className="space-y-5">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Purchase Orders (PO)</h4>
+                    {ledgerData.purchases?.length === 0 ? (
+                      <p className="text-xs text-slate-400 italic">No purchase history recorded for this vendor.</p>
+                    ) : (
+                      <table aria-label="Supplier Purchase Orders History Table" className="w-full text-left text-xs text-slate-700 border-collapse">
+                        <caption className="sr-only">Purchase Orders History for Supplier</caption>
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-500">
+                          <tr>
+                            <th scope="col" className="py-2 px-3">PO Number</th>
+                            <th scope="col" className="py-2 px-3">Date</th>
+                            <th scope="col" className="py-2 px-3 text-right">Order Total</th>
+                            <th scope="col" className="py-2 px-3 text-center">Status</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {ledgerData.purchases?.map((po) => (
+                            <tr key={po._id} className="hover:bg-slate-50">
+                              <td className="py-2.5 px-3 font-mono font-bold text-blue-600">{po.number}</td>
+                              <td className="py-2.5 px-3 text-slate-600">
+                                {po.orderDate ? new Date(po.orderDate).toLocaleDateString('en-IN') : '—'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+                                ₹{(po.grandTotal || 0).toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded border ${
+                                  po.status === 'received'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : po.status === 'partially_received'
+                                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}>
+                                  {po.status?.replace('_', ' ') || 'ordered'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Payouts & Settlements</h4>
+                    {ledgerData.payments?.length === 0 ? (
+                      <p className="text-xs text-slate-400 italic">No supplier payouts recorded yet.</p>
+                    ) : (
+                      <table aria-label="Supplier Payout History Table" className="w-full text-left text-xs text-slate-700 border-collapse">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-500">
+                          <tr>
+                            <th scope="col" className="py-2 px-3">Voucher #</th>
+                            <th scope="col" className="py-2 px-3">Date</th>
+                            <th scope="col" className="py-2 px-3">Method</th>
+                            <th scope="col" className="py-2 px-3 text-right">Amount Paid</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {ledgerData.payments?.map((pay) => (
+                            <tr key={pay._id} className="hover:bg-slate-50">
+                              <td className="py-2 px-3 font-mono font-bold text-slate-700">{pay.number}</td>
+                              <td className="py-2 px-3 text-slate-600">
+                                {pay.date ? new Date(pay.date).toLocaleDateString('en-IN') : '—'}
+                              </td>
+                              <td className="py-2 px-3 uppercase font-medium text-slate-700">{pay.method}</td>
+                              <td className="py-2 px-3 text-right font-bold text-rose-700">
+                                -₹{(pay.amount || 0).toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -625,6 +807,22 @@ export default function Suppliers() {
           </div>
         </div>
       )}
+
+      {/* Delete Supplier Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Delete Supplier Account?"
+        subtitle="Remove this vendor from your supplier directory."
+        message={deleteTarget?.name || ''}
+        details={deleteTarget ? [
+          `Company: ${deleteTarget.company || 'Distributor'}`,
+          `Outstanding Payables: ₹${(deleteTarget.outstandingBalance || 0).toLocaleString('en-IN')}`,
+        ] : []}
+        confirmLabel="Delete Supplier"
+        loading={deleteLoading}
+        onConfirm={handleDeleteConfirm}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

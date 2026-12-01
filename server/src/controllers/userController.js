@@ -32,22 +32,25 @@ export const getUsers = asyncHandler(async (req, res) => {
 export const createUser = asyncHandler(async (req, res) => {
   const { name, email, password, role, extraPermissions, deniedPermissions, branch, allowedBranches, maxDiscountPercent, status } = req.body;
   if (!name || !email || !password) throw ApiError.badRequest('Name, email, and password are required');
+  if (typeof password !== 'string' || password.trim().length < 8) {
+    throw ApiError.badRequest('Password must be at least 8 characters long');
+  }
 
-  const existing = await User.findOne({ email: email.toLowerCase() });
+  const existing = await User.findOne({ email: String(email).trim().toLowerCase() });
   if (existing) throw ApiError.conflict('A user with this email already exists');
 
   const passwordHash = await bcrypt.hash(password, 10);
 
   const user = new User({
     name,
-    email: email.toLowerCase(),
+    email: String(email).trim().toLowerCase(),
     passwordHash,
     role: role || undefined,
-    extraPermissions: extraPermissions || [],
-    deniedPermissions: deniedPermissions || [],
+    extraPermissions: req.user?.isMasterAdmin ? extraPermissions || [] : [],
+    deniedPermissions: req.user?.isMasterAdmin ? deniedPermissions || [] : [],
     branch: branch || undefined,
     allowedBranches: allowedBranches || [],
-    maxDiscountPercent: maxDiscountPercent != null ? Number(maxDiscountPercent) : undefined,
+    maxDiscountPercent: maxDiscountPercent != null && maxDiscountPercent !== '' ? Number(maxDiscountPercent) : undefined,
     status: status || 'active',
   });
 
@@ -69,25 +72,32 @@ export const updateUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { name, phone, role, extraPermissions, deniedPermissions, branch, allowedBranches, maxDiscountPercent, status, password } = req.body;
 
-  const user = await User.findById(id);
+  const user = await User.findById(id).select('+tokenVersion');
   if (!user) throw ApiError.notFound('User not found');
 
   if (user.isMasterAdmin && req.user._id.toString() !== user._id.toString()) {
     throw ApiError.forbidden('Administrator can only be edited by themselves');
   }
 
+  if (user.isMasterAdmin && status === 'inactive') {
+    throw ApiError.badRequest('Administrator account cannot be deactivated');
+  }
+
   if (name) user.name = name;
   if (phone !== undefined) user.phone = phone;
-  if (role !== undefined) user.role = role || undefined;
-  if (extraPermissions !== undefined) user.extraPermissions = extraPermissions;
-  if (deniedPermissions !== undefined) user.deniedPermissions = deniedPermissions;
-  if (branch !== undefined) user.branch = branch || undefined;
+  if (role !== undefined && !user.isMasterAdmin) user.role = role || null;
+  if (extraPermissions !== undefined && req.user?.isMasterAdmin) user.extraPermissions = extraPermissions;
+  if (deniedPermissions !== undefined && req.user?.isMasterAdmin) user.deniedPermissions = deniedPermissions;
+  if (branch !== undefined) user.branch = branch || null;
   if (allowedBranches !== undefined) user.allowedBranches = allowedBranches;
-  if (maxDiscountPercent !== undefined) user.maxDiscountPercent = maxDiscountPercent;
+  if (maxDiscountPercent !== undefined && maxDiscountPercent !== '') user.maxDiscountPercent = Number(maxDiscountPercent);
   if (status !== undefined) user.status = status;
 
-  if (password && password.trim().length >= 8) {
-    user.passwordHash = await bcrypt.hash(password, 10);
+  if (password !== undefined && password !== '') {
+    if (typeof password !== 'string' || password.trim().length < 8) {
+      throw ApiError.badRequest('New password must be at least 8 characters long');
+    }
+    user.passwordHash = await bcrypt.hash(password.trim(), 10);
     user.tokenVersion = (user.tokenVersion || 0) + 1;
   }
 
@@ -125,7 +135,7 @@ export const createRole = asyncHandler(async (req, res) => {
   const { name, description, permissions, maxDiscountPercent } = req.body;
   if (!name) throw ApiError.badRequest('Role name is required');
 
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const role = new Role({
     name,
     slug,

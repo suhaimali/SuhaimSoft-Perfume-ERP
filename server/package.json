@@ -5,11 +5,9 @@
   "type": "module",
   "main": "src/server.js",
   "scripts": {
-    "dev": "nodemon --watch src src/server.js",
+    "dev": "nodemon --quiet --watch src src/server.js",
     "start": "node src/server.js",
     "seed": "node src/scripts/seed.js",
-    "backup": "node src/scripts/backup.js",
-    "restore": "node src/scripts/restore.js",
     "test": "vitest run --pool=threads"
   },
   "engines": {

@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   Search,
   Plus,
@@ -9,28 +10,30 @@ import {
   UserPlus,
   Receipt,
   RotateCcw,
-  Check,
   X,
   Loader2,
   Banknote,
   QrCode,
   Building,
-  Sparkles,
   ShoppingBag,
   ArrowRight,
-  ShieldCheck,
-  Tag,
-  Clock,
-  Layers,
   Pencil,
+  Tag,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { toast } from '../utils/toast';
 import api from '../services/api';
 import InvoiceViewerModal from '../components/InvoiceViewerModal';
 
-// Luxury Perfume Bottle Glyph Icon
-const PerfumeIcon = ({ className = "w-4 h-4" }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>
+const PerfumeIcon = ({ className = 'w-4 h-4' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+  >
     <path d="M10 2h4v3h-4z" />
     <path d="M12 5v3" />
     <rect x="6" y="8" width="12" height="13" rx="3" />
@@ -39,7 +42,24 @@ const PerfumeIcon = ({ className = "w-4 h-4" }) => (
   </svg>
 );
 
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function resolveVariantPrice(variant, customer) {
+  if (customer?.type === 'wholesale' && variant.wholesalePrice != null && variant.wholesalePrice > 0) {
+    return Number(variant.wholesalePrice);
+  }
+  if (variant.discountPrice != null && variant.discountPrice > 0) {
+    return Number(variant.discountPrice);
+  }
+  return Number(variant.retailPrice) || 0;
+}
+
 export default function Billing() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const editSaleId = searchParams.get('editSaleId');
+  const queryCustomerId = searchParams.get('customerId');
+
   const [catalogVariants, setCatalogVariants] = useState([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [itemSearchText, setItemSearchText] = useState('');
@@ -48,14 +68,19 @@ export default function Billing() {
   const [cart, setCart] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
-  const [paymentMethod, setPaymentMethod] = useState('cash'); // 'cash' | 'card' | 'upi' | 'bank'
-  const [discountAmount, setDiscountAmount] = useState(0);
+  const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [discountAmount, setDiscountAmount] = useState('');
+  const [couponCode, setCouponCode] = useState('');
   const [notes, setNotes] = useState('');
   const [paymentReference, setPaymentReference] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
 
   const [loading, setLoading] = useState(false);
+  const [editingSale, setEditingSale] = useState(null);
+  const [fetchingEditSale, setFetchingEditSale] = useState(false);
+  const [formError, setFormError] = useState('');
   const [viewingInvoice, setViewingInvoice] = useState(null);
+
 
   // Quick Add Customer modal
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
@@ -68,77 +93,162 @@ export default function Billing() {
   const [editRate, setEditRate] = useState('');
   const [editQty, setEditQty] = useState('');
 
-  const openEditModal = (item) => {
-    setEditingItem(item);
-    setEditRate(String(item.unitPrice));
-    setEditQty(String(item.quantity));
-  };
-
-  const saveEditedItem = (e) => {
-    if (e) e.preventDefault();
-    if (!editingItem) return;
-    const rate = Math.max(0, Number(editRate) || 0);
-    const qty = Math.max(1, Number(editQty) || 1);
-
-    if (qty > editingItem.currentStock) {
-      toast.warning(`Only ${editingItem.currentStock} bottles available in stock`);
-      return;
-    }
-
-    setCart((prev) =>
-      prev.map((item) =>
-        item.variantId === editingItem.variantId
-          ? { ...item, unitPrice: rate, quantity: qty }
-          : item
-      )
-    );
-    toast.success(`Updated ${editingItem.name}`);
-    setEditingItem(null);
-  };
-
   const searchInputRef = useRef(null);
 
-  const loadCatalog = async () => {
+  const loadCatalog = useCallback(async (query = '') => {
     setCatalogLoading(true);
     try {
-      const res = await api.get('/products/search?q=');
+      const res = await api.get(`/products/search?q=${encodeURIComponent(query)}`);
       setCatalogVariants(res.data.data.variants || []);
     } catch {
       toast.error('Failed to load fragrance catalog');
     } finally {
       setCatalogLoading(false);
     }
-  };
+  }, []);
 
-  const loadCustomers = async () => {
+  const loadCustomers = useCallback(async () => {
     try {
       const res = await api.get('/customers?limit=200');
       setCustomers(res.data.data.items || []);
     } catch {
-      // ignore
+      // user may lack customers:view
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    async function fetchInitialCustomers() {
+      try {
+        const res = await api.get('/customers?limit=200', { signal: controller.signal });
+        if (active) setCustomers(res.data.data.items || []);
+      } catch {
+        // user may lack customers:view or request aborted
+      }
+    }
+    fetchInitialCustomers();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, []);
+
+  // Debounced live server search across full DB catalog
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadCatalog(itemSearchText.trim());
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [itemSearchText, loadCatalog]);
+
+  // Load Sale for editing if editSaleId query param is provided
+  useEffect(() => {
+    if (!editSaleId) return;
+    let active = true;
+    async function fetchSaleDetails() {
+      setFetchingEditSale(true);
+      try {
+        const res = await api.get(`/sales/${editSaleId}`);
+        const sale = res.data?.data?.sale;
+        if (!active || !sale) return;
+
+        setEditingSale(sale);
+        const mappedItems = (sale.items || []).map((item) => {
+          const v = item.variant;
+          const p = item.product;
+          return {
+            variantId: v?._id || item.variant,
+            productId: p?._id || item.product,
+            name: p?.name || v?.name || 'Fragrance Product',
+            sku: v?.sku || item.sku || '',
+            concentration: v?.concentration || '',
+            bottleSize: v?.bottleSize || '',
+            unitPrice: Number(item.unitPrice) || 0,
+            quantity: Number(item.quantity) || 1,
+            taxRate: item.taxRate || 0,
+            taxInclusive: item.taxInclusive !== false,
+            currentStock: (v?.currentStock || 0) + (Number(item.quantity) || 0),
+            priceEdited: true,
+          };
+        });
+
+        setCart(mappedItems);
+        if (sale.customer) {
+          setSelectedCustomer(sale.customer);
+        }
+        setDiscountAmount(sale.cartDiscount ? String(sale.cartDiscount) : '');
+        setCouponCode(sale.couponCode || '');
+        setNotes(sale.notes || '');
+
+        if (sale.payments && sale.payments.length > 0) {
+          setPaymentMethod(sale.payments[0].method || 'cash');
+          setPaymentReference(sale.payments[0].reference || '');
+          setAmountPaid(String(sale.paidAmount ?? sale.payments[0].amount ?? ''));
+        } else {
+          setAmountPaid(String(sale.paidAmount ?? ''));
+        }
+        toast.info(`Loaded Tax Invoice ${sale.invoiceNo} into Quick Billing Editor`);
+      } catch (err) {
+        toast.error(err.response?.data?.error?.message || 'Could not load invoice for editing');
+      } finally {
+        if (active) setFetchingEditSale(false);
+      }
+    }
+    fetchSaleDetails();
+    return () => {
+      active = false;
+    };
+  }, [editSaleId]);
+
+  // Auto-select customer if customerId query param is provided
+  useEffect(() => {
+    if (!queryCustomerId || customers.length === 0) return;
+    const match = customers.find((c) => c._id === queryCustomerId);
+    if (!match) return;
+    const timer = setTimeout(() => {
+      setSelectedCustomer(match);
+      toast.info(`Customer set to ${match.name}`);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [queryCustomerId, customers]);
+
+  const handleCustomerChange = (customerId) => {
+    const c = customers.find((item) => item._id === customerId) || null;
+    setSelectedCustomer(c);
+    setFormError('');
+    // Update default item prices for wholesale vs retail customer
+    if (cart.length > 0) {
+      setCart((prev) =>
+        prev.map((item) => {
+          if (item.priceEdited) return item;
+          const v = catalogVariants.find((cv) => cv._id === item.variantId);
+          if (!v) return item;
+          return { ...item, unitPrice: resolveVariantPrice(v, c) };
+        })
+      );
     }
   };
 
-  useEffect(() => {
-    loadCatalog();
-    loadCustomers();
-  }, []);
-
   const handleAddItem = (variant) => {
     if (!variant) return;
+    setFormError('');
 
-    if (variant.currentStock <= 0) {
-      toast.error(`"${variant.product?.name || variant.name}" is out of stock!`);
+    if ((variant.currentStock || 0) <= 0) {
+      toast.error(`"${variant.product?.name || variant.name}" is out of stock.`);
+      return;
+    }
+
+    const existing = cart.find((item) => item.variantId === variant._id);
+    if (existing && existing.quantity >= variant.currentStock) {
+      toast.warning(`Maximum available stock reached (${variant.currentStock} bottles)`);
       return;
     }
 
     setCart((prev) => {
-      const exists = prev.find((item) => item.variantId === variant._id);
-      if (exists) {
-        if (exists.quantity >= variant.currentStock) {
-          toast.warning(`Maximum available stock reached (${variant.currentStock} bottles)`);
-          return prev;
-        }
+      const found = prev.find((item) => item.variantId === variant._id);
+      if (found) {
+        if (found.quantity >= variant.currentStock) return prev;
         return prev.map((item) =>
           item.variantId === variant._id ? { ...item, quantity: item.quantity + 1 } : item
         );
@@ -151,66 +261,142 @@ export default function Billing() {
           name: variant.product?.name || 'Fragrance',
           brand: variant.product?.brand?.name || 'Maison',
           spec: variant.name || `${variant.sizeMl}ml ${variant.concentration || 'EDP'}`,
-          unitPrice: Number(variant.retailPrice) || 0,
+          unitPrice: resolveVariantPrice(variant, selectedCustomer),
           currentStock: variant.currentStock,
-          taxPercent: variant.taxPercent || 0,
+          taxRate: Number(variant.taxRate) || 0,
+          taxInclusive: variant.taxInclusive ?? true,
+          priceEdited: false,
           quantity: 1,
         },
       ];
     });
-
-    toast.success(`Added ${variant.product?.name || 'Fragrance'} to invoice`);
   };
 
   const updateQuantity = (variantId, delta) => {
-    setCart((prev) =>
-      prev.map((item) => {
-        if (item.variantId === variantId) {
-          const nextQty = item.quantity + delta;
-          if (nextQty <= 0) return item;
-          if (nextQty > item.currentStock) {
-            toast.warning(`Only ${item.currentStock} available in stock`);
-            return { ...item, quantity: item.currentStock };
-          }
-          return { ...item, quantity: nextQty };
-        }
-        return item;
-      })
-    );
-  };
+    setFormError('');
+    const current = cart.find((item) => item.variantId === variantId);
+    if (!current) return;
 
-  const updatePrice = (variantId, newPrice) => {
-    const price = Math.max(0, Number(newPrice) || 0);
+    const nextQty = current.quantity + delta;
+    if (nextQty <= 0) {
+      setCart((prev) => prev.filter((item) => item.variantId !== variantId));
+      return;
+    }
+    if (nextQty > current.currentStock) {
+      toast.warning(`Only ${current.currentStock} bottles available in stock`);
+      return;
+    }
+
     setCart((prev) =>
-      prev.map((item) => (item.variantId === variantId ? { ...item, unitPrice: price } : item))
+      prev.map((item) => (item.variantId === variantId ? { ...item, quantity: nextQty } : item))
     );
   };
 
   const removeItem = (variantId) => {
+    setFormError('');
     setCart((prev) => prev.filter((item) => item.variantId !== variantId));
   };
 
+  const openEditModal = (item) => {
+    setEditingItem(item);
+    setEditRate(String(item.unitPrice));
+    setEditQty(String(item.quantity));
+  };
+
+  const saveEditedItem = (e) => {
+    if (e) e.preventDefault();
+    if (!editingItem) return;
+
+    const rate = Number(editRate);
+    const qty = Number(editQty);
+    if (!Number.isFinite(rate) || rate < 0) {
+      toast.error('Unit rate must be 0 or greater.');
+      return;
+    }
+    if (!Number.isInteger(qty) || qty < 1) {
+      toast.error('Quantity must be a whole number of at least 1.');
+      return;
+    }
+    if (qty > editingItem.currentStock) {
+      toast.warning(`Only ${editingItem.currentStock} bottles available in stock.`);
+      return;
+    }
+
+    setCart((prev) =>
+      prev.map((item) =>
+        item.variantId === editingItem.variantId
+          ? { ...item, unitPrice: round2(rate), quantity: qty, priceEdited: true }
+          : item
+      )
+    );
+    setEditingItem(null);
+  };
+
   const clearBill = () => {
-    if (cart.length === 0) return;
     setCart([]);
-    setDiscountAmount(0);
+    setSelectedCustomer(null);
+    setDiscountAmount('');
+    setCouponCode('');
     setAmountPaid('');
     setPaymentReference('');
     setNotes('');
-    toast.info('Billing form reset');
+    setFormError('');
+    if (editingSale) {
+      setEditingSale(null);
+      setSearchParams({});
+    }
   };
 
-  // Calculations
-  const subtotal = cart.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
-  const discount = Math.min(subtotal, Math.max(0, Number(discountAmount) || 0));
-  const grandTotal = Math.max(0, subtotal - discount);
-  const effectivePaid = amountPaid !== '' ? Number(amountPaid) : grandTotal;
-  const changeDue = Math.max(0, effectivePaid - grandTotal);
+  // Calculations mirroring backend saleService.js
+  const subtotal = round2(cart.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0));
+  const rawDiscount = Math.max(0, Number(discountAmount) || 0);
+  const discount = round2(Math.min(subtotal, rawDiscount));
+  const taxExclusiveAddon = round2(
+    cart.reduce((acc, item) => {
+      if (!item.taxInclusive && item.taxRate > 0) {
+        return acc + item.unitPrice * item.quantity * (item.taxRate / 100);
+      }
+      return acc;
+    }, 0)
+  );
+  const preliminaryTotal = Math.max(0, round2(subtotal - discount + taxExclusiveAddon));
+  const grandTotal = Math.round(preliminaryTotal);
+
+  const parsedTendered = amountPaid === '' ? grandTotal : Math.max(0, Number(amountPaid) || 0);
+  const effectivePaid = round2(parsedTendered);
+  const changeDue = round2(Math.max(0, effectivePaid - grandTotal));
+  const balanceDue = round2(Math.max(0, grandTotal - effectivePaid));
   const totalBottles = cart.reduce((acc, item) => acc + item.quantity, 0);
 
   const handleCheckout = async () => {
+    setFormError('');
+
     if (cart.length === 0) {
-      toast.error('Please add at least one fragrance to generate a bill.');
+      const msg = 'Please add at least one fragrance to generate a tax invoice.';
+      setFormError(msg);
+      toast.error(msg);
+      searchInputRef.current?.focus();
+      return;
+    }
+
+    if (rawDiscount < 0 || rawDiscount > subtotal) {
+      const msg = `Discount cannot exceed subtotal (₹${subtotal.toLocaleString('en-IN')}).`;
+      setFormError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    if (amountPaid !== '' && (Number.isNaN(Number(amountPaid)) || Number(amountPaid) < 0)) {
+      const msg = 'Amount tendered cannot be negative.';
+      setFormError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    if (balanceDue > 0 && !selectedCustomer) {
+      const msg = 'Partial or credit sale with Balance Due requires selecting a registered customer.';
+      setFormError(msg);
+      toast.error(msg);
       return;
     }
 
@@ -218,35 +404,53 @@ export default function Billing() {
     try {
       const payload = {
         customerId: selectedCustomer?._id || undefined,
+        priceType: selectedCustomer?.type === 'wholesale' ? 'wholesale' : 'retail',
         items: cart.map((item) => ({
           variantId: item.variantId,
           quantity: item.quantity,
           unitPrice: item.unitPrice,
-          taxPercent: item.taxPercent,
         })),
         cartDiscount: discount,
-        paymentMethod,
-        paymentReference: paymentReference || undefined,
-        notes: notes || undefined,
-        amountPaid: effectivePaid,
-        changeDue,
+        couponCode: couponCode.trim() ? couponCode.trim().toUpperCase() : undefined,
+        payments:
+          effectivePaid > 0
+            ? [
+                {
+                  method: paymentMethod,
+                  amount: effectivePaid,
+                  reference: paymentReference.trim() || '',
+                },
+              ]
+            : [],
+        notes: notes.trim() || undefined,
       };
 
-      const res = await api.post('/sales/pos', payload);
-      const sale = res.data.data.sale;
-      toast.success(`Tax Invoice ${sale.invoiceNo} generated successfully!`);
+      if (editingSale) {
+        const res = await api.put(`/sales/${editingSale._id}`, payload);
+        const updatedSale = res.data.data.sale;
+        toast.success(`Invoice ${updatedSale.invoiceNo} successfully updated & saved!`);
 
-      // Open in-page Chrome PDF Invoice Viewer immediately
-      setViewingInvoice(sale);
+        setViewingInvoice(updatedSale);
+        setEditingSale(null);
+        setSearchParams({});
+        clearBill();
 
-      // Reset form
-      setCart([]);
-      setDiscountAmount(0);
-      setPaymentReference('');
-      setAmountPaid('');
-      setNotes('');
+        await Promise.all([loadCatalog(itemSearchText.trim()), loadCustomers()]);
+      } else {
+        const res = await api.post('/sales/pos', payload);
+        const sale = res.data.data.sale;
+        toast.success(`Invoice ${sale.invoiceNo} generated & stock updated`);
+
+        setViewingInvoice(sale);
+        clearBill();
+
+        // Immediately refresh stock & customer balances from database
+        await Promise.all([loadCatalog(itemSearchText.trim()), loadCustomers()]);
+      }
     } catch (err) {
-      toast.error(err.response?.data?.error?.message || 'Failed to complete billing.');
+      const errMsg = err.response?.data?.error?.message || 'Failed to complete billing.';
+      setFormError(errMsg);
+      toast.error(errMsg);
     } finally {
       setLoading(false);
     }
@@ -254,15 +458,21 @@ export default function Billing() {
 
   const handleCreateCustomer = async (e) => {
     e.preventDefault();
-    if (!newCustName.trim() || !newCustPhone.trim()) {
-      toast.error('Customer name and phone number are required');
+    const name = newCustName.trim();
+    const phone = newCustPhone.trim();
+    if (!name) {
+      toast.error('Customer full name is required.');
+      return;
+    }
+    if (!phone || phone.replace(/\D/g, '').length < 7) {
+      toast.error('Please enter a valid mobile number (at least 7 digits).');
       return;
     }
     setCreatingCustomer(true);
     try {
       const res = await api.post('/customers', {
-        name: newCustName.trim(),
-        phone: newCustPhone.trim(),
+        name,
+        phone,
         type: 'retail',
       });
       const created = res.data.data.customer;
@@ -279,58 +489,40 @@ export default function Billing() {
     }
   };
 
-  // Comprehensive filter across name, SKU, variant spec, barcode, and brand
-  const filteredCatalog = catalogVariants.filter((v) => {
-    if (!itemSearchText.trim()) return true;
-    const q = itemSearchText.toLowerCase();
-    const nameMatch = (v.product?.name || '').toLowerCase().includes(q);
-    const varNameMatch = (v.name || '').toLowerCase().includes(q);
-    const skuMatch = (v.sku || '').toLowerCase().includes(q);
-    const barcodeMatch = (v.barcode || '').toLowerCase().includes(q);
-    const brandName = (v.product?.brand?.name || '').toLowerCase();
-    return nameMatch || varNameMatch || skuMatch || barcodeMatch || brandName.includes(q);
-  });
-
   return (
-    <div className="space-y-4 max-w-[1700px] mx-auto pb-10">
-      {/* ── TOP HERO BANNER: CLEAN LIGHT EXECUTIVE HEADER ── */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs relative flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center space-x-3.5">
-          <div className="w-11 h-11 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shadow-2xs">
-            <PerfumeIcon className="w-6 h-6" />
+    <div className="space-y-4">
+      {/* Top Header */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center space-x-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
+            <PerfumeIcon className="w-5 h-5" />
           </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
-                Quick Billing & Invoicing
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+                Quick Billing &amp; Invoicing
               </h2>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
                 RETAIL COUNTER
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Official retail counter checkout &bull; Instant fiscal invoice generation
+            <p className="text-xs text-slate-500 truncate">
+              Official counter checkout &bull; Instant DB stock update &amp; tax invoice PDF
             </p>
           </div>
         </div>
 
-        {/* Live Status Pills */}
-        <div className="flex items-center space-x-2 flex-wrap gap-y-2">
-          <div className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 flex items-center space-x-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+        <div className="flex items-center space-x-2 flex-wrap gap-y-2 shrink-0">
+          <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 flex items-center space-x-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <span>Counter 1</span>
-          </div>
-
-          <div className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 flex items-center space-x-1.5">
-            <Clock className="w-3.5 h-3.5 text-blue-600" />
-            <span>{new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
           </div>
 
           {cart.length > 0 && (
             <button
               type="button"
               onClick={clearBill}
-              className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset</span>
@@ -339,17 +531,72 @@ export default function Billing() {
         </div>
       </div>
 
-      {/* ── MAIN WORKSPACE: 2 COLUMNS (8 COLS CATALOG & TABLE | 4 COLS SETTLEMENT) ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* ── LEFT COLUMN (8 COLS): CLIENT, QUICK ADD & ITEMS TABLE ── */}
-        <div className="lg:col-span-8 space-y-4">
-          {/* Client & Payment Method Header Card */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-3.5">
+      {/* Edit Mode Notification Banner */}
+      {fetchingEditSale && (
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-2xl flex items-center space-x-2 text-xs font-semibold text-blue-700">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+          <span>Loading tax invoice data into editor...</span>
+        </div>
+      )}
+
+      {editingSale && (
+        <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900 shadow-xs">
+          <div className="flex items-center space-x-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 shrink-0">
+              <Pencil className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center space-x-2">
+                <span className="text-xs font-extrabold uppercase tracking-wide text-amber-900">
+                  Editing Tax Invoice:
+                </span>
+                <span className="font-mono font-bold text-xs bg-amber-100 px-2 py-0.5 rounded border border-amber-300 text-amber-950">
+                  {editingSale.invoiceNo}
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-700 mt-0.5">
+                Modify line items, quantities, customer, discounts, or payments. Re-saving recalculates fiscal totals and stock automatically.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center space-x-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingSale(null);
+                setSearchParams({});
+                clearBill();
+                toast.info('Exited invoice edit mode');
+              }}
+              className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Cancel Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/sales')}
+              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-semibold cursor-pointer transition-colors shadow-xs"
+            >
+              Back to Sales Register
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main 2-Column Workspace */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* Left Column: Customer, Payment Mode, Search, Cart */}
+        <div className="xl:col-span-8 flex flex-col gap-4 min-w-0">
+          {/* Customer & Payment Mode Card */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-2xs">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-center">
-              {/* Customer Selector */}
               <div className="md:col-span-5">
                 <div className="flex items-center justify-between mb-1.5">
-                  <label htmlFor="billing-customer-select" className="text-xs font-bold text-slate-700 flex items-center space-x-1.5 cursor-pointer">
+                  <label
+                    htmlFor="billing-customer-select"
+                    className="text-xs font-bold text-slate-700 flex items-center space-x-1.5 cursor-pointer"
+                  >
                     <User className="w-3.5 h-3.5 text-blue-600" />
                     <span>Customer Profile</span>
                   </label>
@@ -359,61 +606,55 @@ export default function Billing() {
                     className="text-[11px] font-bold text-blue-600 hover:text-blue-700 flex items-center space-x-1 cursor-pointer"
                   >
                     <UserPlus className="w-3 h-3" />
-                    <span>+ New Client</span>
+                    <span>+ New Customer</span>
                   </button>
                 </div>
                 <select
                   id="billing-customer-select"
                   name="customerId"
                   value={selectedCustomer?._id || ''}
-                  onChange={(e) => {
-                    const c = customers.find((item) => item._id === e.target.value);
-                    setSelectedCustomer(c || null);
-                  }}
+                  onChange={(e) => handleCustomerChange(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:border-blue-600 transition-colors cursor-pointer"
                 >
-                  <option value="">Walk-in Retail Client (Standard Sale)</option>
+                  <option value="">Walk-in Customer (Standard Sale)</option>
                   {customers.map((c) => (
                     <option key={c._id} value={c._id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ''}
+                      {c.name} {c.phone ? `(${c.phone})` : ''} {c.type === 'wholesale' ? '[Wholesale]' : ''}
                     </option>
                   ))}
                 </select>
               </div>
 
-              {/* Colorful Payment Mode Buttons */}
               <div className="md:col-span-7">
-                <span className="text-xs font-bold text-slate-700 block mb-1.5">
-                  Payment Method
-                </span>
+                <span className="text-xs font-bold text-slate-700 block mb-1.5">Payment Method</span>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {[
                     {
                       id: 'cash',
                       label: 'Cash',
                       icon: Banknote,
-                      activeClass: 'bg-emerald-500 text-white border-emerald-600 shadow-sm shadow-emerald-500/20',
+                      activeClass: 'bg-emerald-500 text-white border-emerald-600 shadow-sm',
                       inactiveClass: 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100',
                     },
                     {
                       id: 'card',
                       label: 'Card',
                       icon: CreditCard,
-                      activeClass: 'bg-indigo-600 text-white border-indigo-700 shadow-sm shadow-indigo-600/20',
+                      activeClass: 'bg-indigo-600 text-white border-indigo-700 shadow-sm',
                       inactiveClass: 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100',
                     },
                     {
                       id: 'upi',
                       label: 'UPI / QR',
                       icon: QrCode,
-                      activeClass: 'bg-amber-500 text-white border-amber-600 shadow-sm shadow-amber-500/20',
+                      activeClass: 'bg-amber-500 text-white border-amber-600 shadow-sm',
                       inactiveClass: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100',
                     },
                     {
                       id: 'bank',
                       label: 'Bank',
                       icon: Building,
-                      activeClass: 'bg-sky-600 text-white border-sky-700 shadow-sm shadow-sky-600/20',
+                      activeClass: 'bg-sky-600 text-white border-sky-700 shadow-sm',
                       inactiveClass: 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100',
                     },
                   ].map((m) => {
@@ -438,11 +679,11 @@ export default function Billing() {
             </div>
           </div>
 
-          {/* Simple Fragrance Search & Select Bar with Quick Add */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-3">
-            <div className="flex flex-col sm:flex-row items-center gap-3">
-              <div className="relative flex-1 w-full">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          {/* Fragrance Search & Quick Add */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-2xs space-y-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   ref={searchInputRef}
                   id="billing-search-input"
@@ -455,18 +696,31 @@ export default function Billing() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      if (filteredCatalog.length > 0) {
-                        handleAddItem(filteredCatalog[0]);
+                      const firstAvailable = catalogVariants.find((v) => v.currentStock > 0);
+                      if (firstAvailable) {
+                        handleAddItem(firstAvailable);
                         setItemSearchText('');
+                      } else if (catalogVariants.length > 0) {
+                        toast.error('Matching fragrance is out of stock');
                       }
                     }
                   }}
-                  placeholder="Search fragrance by name, brand, or SKU (Press Enter to add)..."
-                  className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 transition-colors"
+                  placeholder="Search perfume by name, brand, barcode, or SKU..."
+                  className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 transition-colors"
                 />
+                {itemSearchText && (
+                  <button
+                    type="button"
+                    aria-label="Clear fragrance search"
+                    onClick={() => setItemSearchText('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
-              <div className="w-full sm:w-80">
+              <div className="w-full sm:w-64 lg:w-72 shrink-0">
                 <select
                   id="billing-add-fragrance-select"
                   name="variantId"
@@ -480,14 +734,21 @@ export default function Billing() {
                       setSelectedVariantId('');
                     }
                   }}
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:border-blue-600 transition-colors cursor-pointer"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:border-blue-600 transition-colors cursor-pointer"
                 >
-                  <option value="">Select Fragrance to Add ({filteredCatalog.length} available)...</option>
-                  {filteredCatalog.map((v) => {
-                    const isOut = v.currentStock <= 0;
+                  <option value="">
+                    {catalogLoading
+                      ? 'Searching catalog...'
+                      : `Select Fragrance (${catalogVariants.length} matches)...`}
+                  </option>
+                  {catalogVariants.map((v) => {
+                    const isOut = (v.currentStock || 0) <= 0;
+                    const price = resolveVariantPrice(v, selectedCustomer);
                     return (
                       <option key={v._id} value={v._id} disabled={isOut}>
-                        {v.product?.name || v.name} &mdash; {v.name || `${v.sizeMl}ml`} (₹{v.retailPrice?.toLocaleString('en-IN')}) {isOut ? '[OUT OF STOCK]' : `[Stock: ${v.currentStock}]`}
+                        {v.product?.name || v.name} — {v.name || `${v.sizeMl}ml`} (₹
+                        {price.toLocaleString('en-IN')}){' '}
+                        {isOut ? '[OUT OF STOCK]' : `[Stock: ${v.currentStock}]`}
                       </option>
                     );
                   })}
@@ -495,91 +756,125 @@ export default function Billing() {
               </div>
             </div>
 
-            {/* Simple Clean Quick Add Row */}
-            <div className="flex items-center space-x-2 pt-2.5 border-t border-slate-100 overflow-x-auto scrollbar-none text-xs">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider shrink-0 flex items-center space-x-1">
+            {/* Quick Add Row (Horizontal scroll, zero height bloat) */}
+            <div className="flex items-center gap-1.5 pt-2 border-t border-slate-100 text-xs overflow-x-auto pb-1 flex-nowrap scrollbar-none">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider shrink-0 flex items-center space-x-1 mr-1">
                 <Plus className="w-3 h-3 text-blue-600" />
                 <span>Quick Add:</span>
               </span>
-              {catalogVariants
-                .filter((v) => v.currentStock > 0)
-                .slice(0, 6)
-                .map((v) => (
-                  <button
-                    key={v._id}
-                    type="button"
-                    onClick={() => handleAddItem(v)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-200 text-xs font-semibold shrink-0 flex items-center space-x-1.5 transition-colors cursor-pointer"
-                  >
-                    <PerfumeIcon className="w-3.5 h-3.5 text-blue-600" />
-                    <span>{v.product?.name || v.name}</span>
-                    <span className="text-slate-400 font-normal">({v.sizeMl ? `${v.sizeMl}ml` : v.name})</span>
-                    <span className="font-bold text-blue-600 font-mono">₹{v.retailPrice?.toLocaleString('en-IN')}</span>
-                  </button>
-                ))}
+              {catalogVariants.filter((v) => v.currentStock > 0).length === 0 ? (
+                <span className="text-[11px] text-slate-400 shrink-0">
+                  {catalogLoading ? 'Loading stock...' : 'No in-stock fragrances match'}
+                </span>
+              ) : (
+                catalogVariants
+                  .filter((v) => v.currentStock > 0)
+                  .slice(0, 8)
+                  .map((v) => {
+                    const price = resolveVariantPrice(v, selectedCustomer);
+                    return (
+                      <button
+                        key={v._id}
+                        type="button"
+                        onClick={() => handleAddItem(v)}
+                        className="shrink-0 px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-200 text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <PerfumeIcon className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span>{v.product?.name || v.name}</span>
+                        <span className="text-slate-400 font-normal">({v.sizeMl ? `${v.sizeMl}ml` : v.name})</span>
+                        <span className="font-bold text-blue-600 font-mono">₹{price.toLocaleString('en-IN')}</span>
+                      </button>
+                    );
+                  })
+              )}
             </div>
           </div>
 
-          {/* ── EXECUTIVE BILLING ITEMS TABLE ── */}
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+          {/* Billing Line Items Table */}
+          <div className="flex-1 flex flex-col bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center space-x-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-blue-600"></span>
+                <span className="w-2 h-2 rounded-full bg-blue-600" />
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
                   Billing Line Items
                 </h3>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200">
-                  {cart.length} {cart.length === 1 ? 'Item' : 'Items'} &bull; {totalBottles} {totalBottles === 1 ? 'Bottle' : 'Bottles'}
+                  {cart.length} {cart.length === 1 ? 'Item' : 'Items'} &bull; {totalBottles}{' '}
+                  {totalBottles === 1 ? 'Bottle' : 'Bottles'}
                 </span>
               </div>
-              <span className="text-[11px] text-slate-400 font-medium">Verified Fiscal Pricing</span>
+              <span className="text-[11px] text-slate-400 font-medium">Live Stock Validated</span>
             </div>
 
-            <div className="overflow-x-auto">
-              <table aria-label="Billing Line Items Table" className="w-full min-w-[720px] text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase text-[10px] tracking-wider bg-white">
-                    <th scope="col" className="py-3 px-3.5 w-16 text-center whitespace-nowrap">Sl No</th>
-                    <th scope="col" className="py-3 px-3.5">Fragrance Details</th>
-                    <th scope="col" className="py-3 px-3 text-center whitespace-nowrap">In Stock</th>
-                    <th scope="col" className="py-3 px-3 w-28 text-right whitespace-nowrap">Unit Rate (₹)</th>
-                    <th scope="col" className="py-3 px-3 w-32 text-center whitespace-nowrap">Quantity</th>
-                    <th scope="col" className="py-3 px-3.5 w-28 text-right whitespace-nowrap">Line Total (₹)</th>
-                    <th scope="col" className="py-3 px-3 w-20 text-center whitespace-nowrap">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {cart.length === 0 ? (
-                    <tr>
-                      <td colSpan="7" className="py-14 text-center">
-                        <div className="flex flex-col items-center justify-center space-y-3">
-                          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-50 border border-blue-200/60 flex items-center justify-center text-blue-600 shadow-inner">
-                            <ShoppingBag className="w-7 h-7" />
-                          </div>
-                          <div>
-                            <p className="font-extrabold text-sm text-slate-800">Your billing table is ready</p>
-                            <p className="text-xs text-slate-400 mt-1 max-w-sm">
-                              Select any fragrance from the dropdown above to add line items.
-                            </p>
-                          </div>
-                        </div>
-                      </td>
+            {cart.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-200/60 flex items-center justify-center text-blue-600">
+                  <ShoppingBag className="w-6 h-6" />
+                </div>
+                <div>
+                  <p className="font-bold text-sm text-slate-800">Your billing cart is empty</p>
+                  <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                    Search, scan a barcode, or click any quick-add perfume above to add bottles to the tax invoice.
+                  </p>
+                </div>
+                {catalogVariants.filter((v) => v.currentStock > 0).length > 0 && (
+                  <div className="w-full max-w-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2">
+                    {catalogVariants
+                      .filter((v) => v.currentStock > 0)
+                      .slice(0, 6)
+                      .map((v) => {
+                        const price = resolveVariantPrice(v, selectedCustomer);
+                        return (
+                          <button
+                            key={v._id}
+                            type="button"
+                            onClick={() => handleAddItem(v)}
+                            className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-left transition-colors cursor-pointer flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900 truncate">{v.product?.name || v.name}</p>
+                              <p className="text-[10px] text-slate-500">
+                                {v.sizeMl}ml {v.concentration} &bull; {v.currentStock} left
+                              </p>
+                            </div>
+                            <span className="text-xs font-extrabold text-blue-600 font-mono shrink-0">
+                              ₹{price.toLocaleString('en-IN')}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto flex-1">
+                <table aria-label="Billing Line Items Table" className="w-full min-w-[600px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase text-[10px] tracking-wider bg-white">
+                      <th scope="col" className="py-2.5 px-3 w-12 text-center whitespace-nowrap">Sl</th>
+                      <th scope="col" className="py-2.5 px-3">Fragrance Details</th>
+                      <th scope="col" className="py-2.5 px-3 text-center whitespace-nowrap">In Stock</th>
+                      <th scope="col" className="py-2.5 px-3 w-24 text-right whitespace-nowrap">Rate (₹)</th>
+                      <th scope="col" className="py-2.5 px-3 w-28 text-center whitespace-nowrap">Qty</th>
+                      <th scope="col" className="py-2.5 px-3 w-28 text-right whitespace-nowrap">Total (₹)</th>
+                      <th scope="col" className="py-2.5 px-3 w-20 text-center whitespace-nowrap">Actions</th>
                     </tr>
-                  ) : (
-                    cart.map((item, idx) => (
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {cart.map((item, idx) => (
                       <tr key={item.variantId} className="hover:bg-blue-50/20 transition-colors">
-                        <td className="py-3.5 px-3.5 text-center font-mono text-slate-400 font-bold whitespace-nowrap">
+                        <td className="py-3 px-3 text-center font-mono text-slate-400 font-bold whitespace-nowrap">
                           {idx + 1}
                         </td>
-                        <td className="py-3.5 px-3.5">
+                        <td className="py-3 px-3">
                           <div className="flex items-center space-x-2.5">
                             <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
                               <PerfumeIcon className="w-4 h-4 text-blue-600" />
                             </div>
                             <div className="min-w-0">
-                              <div className="flex items-center space-x-2 flex-wrap">
-                                <p className="font-extrabold text-slate-900 leading-tight">{item.name}</p>
-                                <span className="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-slate-100 text-slate-600">
+                              <div className="flex items-center space-x-1.5 flex-wrap">
+                                <p className="font-bold text-slate-900 leading-tight">{item.name}</p>
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 text-slate-600">
                                   {item.brand}
                                 </span>
                               </div>
@@ -590,55 +885,53 @@ export default function Billing() {
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center space-x-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                             <span>{item.currentStock} left</span>
                           </span>
                         </td>
 
-                        <td className="py-3.5 px-3 text-right whitespace-nowrap">
-                          <span className="font-bold text-slate-900 font-mono text-xs">
-                            ₹{item.unitPrice.toLocaleString('en-IN')}
-                          </span>
+                        <td className="py-3 px-3 text-right whitespace-nowrap font-bold text-slate-900 font-mono">
+                          ₹{item.unitPrice.toLocaleString('en-IN')}
                         </td>
 
-                        <td className="py-3.5 px-3 whitespace-nowrap">
+                        <td className="py-3 px-3 whitespace-nowrap">
                           <div className="flex items-center justify-center space-x-1">
                             <button
                               type="button"
                               aria-label={`Decrease quantity of ${item.name}`}
                               onClick={() => updateQuantity(item.variantId, -1)}
-                              className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer transition-colors"
+                              className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer transition-colors"
                             >
-                              <Minus className="w-3.5 h-3.5" />
+                              <Minus className="w-3 h-3" />
                             </button>
-                            <span className="w-9 text-center font-black text-slate-900 font-mono text-xs">
+                            <span className="w-7 text-center font-black text-slate-900 font-mono text-xs">
                               {item.quantity}
                             </span>
                             <button
                               type="button"
                               aria-label={`Increase quantity of ${item.name}`}
                               onClick={() => updateQuantity(item.variantId, 1)}
-                              className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer transition-colors"
+                              className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer transition-colors"
                             >
-                              <Plus className="w-3.5 h-3.5" />
+                              <Plus className="w-3 h-3" />
                             </button>
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-3.5 text-right font-black text-slate-900 font-mono text-sm whitespace-nowrap">
+                        <td className="py-3 px-3 text-right font-black text-slate-900 font-mono text-sm whitespace-nowrap">
                           ₹{(item.unitPrice * item.quantity).toLocaleString('en-IN')}
                         </td>
 
-                        <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center space-x-1">
                             <button
                               type="button"
                               aria-label={`Edit ${item.name} rate and quantity`}
                               onClick={() => openEditModal(item)}
+                              title="Edit rate & quantity"
                               className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
-                              title="Edit item rate & quantity"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -646,27 +939,26 @@ export default function Billing() {
                               type="button"
                               aria-label={`Remove ${item.name} from bill`}
                               onClick={() => removeItem(item.variantId)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                               title="Remove item"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* ── RIGHT COLUMN (4 COLS): SETTLEMENT & TOTALS REGISTER ── */}
-        <div className="lg:col-span-4 space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
-            {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        {/* Right Column: Settlement & Totals */}
+        <div className="xl:col-span-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-3.5">
+            <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
               <div className="flex items-center space-x-2">
                 <Receipt className="w-4 h-4 text-blue-600" />
                 <h3 className="font-extrabold text-sm text-slate-900 tracking-tight">Invoice Settlement</h3>
@@ -676,23 +968,39 @@ export default function Billing() {
               </span>
             </div>
 
-            {/* Subtotal & Breakdown */}
-            <div className="space-y-2 text-xs">
+            {formError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                {formError}
+              </div>
+            )}
+
+            <div className="space-y-2.5 text-xs">
               <div className="flex items-center justify-between text-slate-500 font-medium">
                 <span>Subtotal ({totalBottles} bottles):</span>
                 <span className="font-bold text-slate-800 font-mono">₹{subtotal.toLocaleString('en-IN')}</span>
               </div>
 
-              {/* Discount Row & Quick Chips */}
-              <div className="pt-2">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-bold text-slate-700">Special Discount (₹):</span>
+              {taxExclusiveAddon > 0 && (
+                <div className="flex items-center justify-between text-slate-500 font-medium">
+                  <span>Additional Tax (GST):</span>
+                  <span className="font-bold text-slate-800 font-mono">
+                    +₹{taxExclusiveAddon.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              )}
+
+              {/* Special Discount */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="billing-discount" className="text-xs font-bold text-slate-700">
+                    Special Discount (₹):
+                  </label>
                   <div className="flex items-center space-x-1">
                     {[100, 500, 1000].map((amt) => (
                       <button
                         key={amt}
                         type="button"
-                        onClick={() => setDiscountAmount(amt)}
+                        onClick={() => setDiscountAmount(String(amt))}
                         className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600 cursor-pointer"
                       >
                         -₹{amt}
@@ -706,10 +1014,29 @@ export default function Billing() {
                   autoComplete="off"
                   type="number"
                   min="0"
-                  value={discountAmount || ''}
-                  onChange={(e) => setDiscountAmount(Number(e.target.value) || 0)}
+                  max={subtotal}
+                  value={discountAmount}
+                  onChange={(e) => setDiscountAmount(e.target.value)}
                   placeholder="0"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              {/* Optional Coupon Code */}
+              <div>
+                <label htmlFor="billing-coupon" className="text-[11px] font-semibold text-slate-600 flex items-center space-x-1 mb-1">
+                  <Tag className="w-3 h-3 text-blue-600" />
+                  <span>Promo / Coupon Code (Optional)</span>
+                </label>
+                <input
+                  id="billing-coupon"
+                  name="couponCode"
+                  autoComplete="off"
+                  type="text"
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. ROYAL10"
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold uppercase font-mono text-slate-800 focus:bg-white focus:outline-none focus:border-blue-600"
                 />
               </div>
 
@@ -721,9 +1048,9 @@ export default function Billing() {
               )}
             </div>
 
-            {/* ── GRAND TOTAL CARD ── */}
-            <div className="p-4 rounded-2xl bg-blue-50/60 border border-blue-200">
-              <span className="text-[10px] font-bold uppercase tracking-widest text-blue-700 block mb-1">
+            {/* Grand Total Card */}
+            <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-blue-700 block mb-0.5">
                 Net Payable Amount
               </span>
               <div className="flex items-baseline justify-between">
@@ -734,11 +1061,13 @@ export default function Billing() {
               </div>
             </div>
 
-            {/* Payment Received & Change */}
-            <div className="space-y-3 pt-1">
+            {/* Amount Tendered, Change Cut & Balance Due */}
+            <div className="space-y-2.5">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="billing-amount-paid" className="text-xs font-bold text-slate-700">Amount Tendered / Received:</label>
+                  <label htmlFor="billing-amount-paid" className="text-xs font-bold text-slate-700">
+                    Amount Tendered / Received:
+                  </label>
                   <button
                     type="button"
                     onClick={() => setAmountPaid(String(grandTotal))}
@@ -760,15 +1089,29 @@ export default function Billing() {
                 />
               </div>
 
-              {/* Change Banner */}
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                <span className="font-semibold text-slate-600">Change to Return:</span>
-                <span className={`font-mono font-black ${changeDue > 0 ? 'text-emerald-600 text-sm' : 'text-slate-800'}`}>
-                  ₹{changeDue.toLocaleString('en-IN')}
-                </span>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-semibold text-slate-500 block">Change to Return</span>
+                  <span
+                    className={`font-mono font-black ${
+                      changeDue > 0 ? 'text-emerald-600 text-sm' : 'text-slate-800'
+                    }`}
+                  >
+                    ₹{changeDue.toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-semibold text-slate-500 block">Balance Due</span>
+                  <span
+                    className={`font-mono font-black ${
+                      balanceDue > 0 ? 'text-rose-600 text-sm' : 'text-slate-800'
+                    }`}
+                  >
+                    ₹{balanceDue.toLocaleString('en-IN')}
+                  </span>
+                </div>
               </div>
 
-              {/* Reference & Notes */}
               <div>
                 <label htmlFor="billing-reference" className="text-[11px] font-semibold text-slate-600 block mb-1">
                   Reference / Cheque No (Optional)
@@ -802,26 +1145,25 @@ export default function Billing() {
               </div>
             </div>
 
-            {/* ── PRIMARY CHECKOUT BUTTON ── */}
             <button
               type="button"
-              disabled={cart.length === 0 || loading}
+              disabled={loading}
               onClick={handleCheckout}
-              className={`w-full py-3.5 px-5 rounded-2xl text-sm font-extrabold flex items-center justify-center space-x-2.5 transition-all cursor-pointer shadow-md ${
-                cart.length === 0 || loading
+              className={`w-full py-3 px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center space-x-2 transition-all cursor-pointer shadow-md ${
+                loading
                   ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
-                  : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-blue-600/25 hover:shadow-lg hover:scale-[1.01] active:scale-98'
+                  : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white active:scale-[0.98]'
               }`}
             >
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Generating Tax Invoice...</span>
+                  <span>{editingSale ? 'Updating Tax Invoice...' : 'Generating Tax Invoice...'}</span>
                 </>
               ) : (
                 <>
                   <Receipt className="w-4 h-4" />
-                  <span>Generate & View Tax Invoice</span>
+                  <span>{editingSale ? 'Update & Save Tax Invoice' : 'Generate & View Tax Invoice'}</span>
                   <ArrowRight className="w-4 h-4 opacity-80" />
                 </>
               )}
@@ -830,25 +1172,31 @@ export default function Billing() {
         </div>
       </div>
 
-      {/* ── QUICK ADD CUSTOMER MODAL ── */}
+      {/* Quick Add Customer Modal */}
       {showAddCustomerModal && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl p-5 w-full max-w-sm shadow-xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm text-slate-900">Register New Client</h3>
+              <h3 className="font-bold text-sm text-slate-900">Register New Customer</h3>
               <button
                 type="button"
-                aria-label="Close client registration modal"
-                onClick={() => setShowAddCustomerModal(false)}
+                aria-label="Close customer registration modal"
+                onClick={() => {
+                  setShowAddCustomerModal(false);
+                  setNewCustName('');
+                  setNewCustPhone('');
+                }}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateCustomer} className="space-y-3">
+            <form onSubmit={handleCreateCustomer} noValidate className="space-y-3">
               <div>
-                <label htmlFor="billing-new-cust-name" className="text-xs font-semibold text-slate-700 block mb-1">Full Name</label>
+                <label htmlFor="billing-new-cust-name" className="text-xs font-semibold text-slate-700 block mb-1">
+                  Full Name *
+                </label>
                 <input
                   id="billing-new-cust-name"
                   name="customerName"
@@ -863,12 +1211,14 @@ export default function Billing() {
               </div>
 
               <div>
-                <label htmlFor="billing-new-cust-phone" className="text-xs font-semibold text-slate-700 block mb-1">Mobile Number</label>
+                <label htmlFor="billing-new-cust-phone" className="text-xs font-semibold text-slate-700 block mb-1">
+                  Mobile Number *
+                </label>
                 <input
                   id="billing-new-cust-phone"
                   name="customerPhone"
                   autoComplete="tel"
-                  type="text"
+                  type="tel"
                   required
                   value={newCustPhone}
                   onChange={(e) => setNewCustPhone(e.target.value)}
@@ -880,7 +1230,11 @@ export default function Billing() {
               <div className="pt-2 flex items-center space-x-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddCustomerModal(false)}
+                  onClick={() => {
+                    setShowAddCustomerModal(false);
+                    setNewCustName('');
+                    setNewCustPhone('');
+                  }}
                   className="flex-1 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
@@ -888,7 +1242,7 @@ export default function Billing() {
                 <button
                   type="submit"
                   disabled={creatingCustomer}
-                  className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center justify-center space-x-1.5 cursor-pointer"
+                  className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center justify-center space-x-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {creatingCustomer ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>Save Customer</span>}
                 </button>
@@ -898,7 +1252,7 @@ export default function Billing() {
         </div>
       )}
 
-      {/* ── QUICK EDIT LINE ITEM MODAL ── */}
+      {/* Quick Edit Line Item Modal */}
       {editingItem && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl p-5 w-full max-w-sm shadow-xl space-y-4">
@@ -917,16 +1271,20 @@ export default function Billing() {
               </button>
             </div>
 
-            <form onSubmit={saveEditedItem} className="space-y-3">
+            <form onSubmit={saveEditedItem} noValidate className="space-y-3">
               <div>
-                <label htmlFor="billing-edit-rate" className="text-xs font-semibold text-slate-700 block mb-1">Unit Rate (₹)</label>
+                <label htmlFor="billing-edit-rate" className="text-xs font-semibold text-slate-700 block mb-1">
+                  Unit Rate (₹) *
+                </label>
                 <input
                   id="billing-edit-rate"
                   name="unitRate"
                   autoComplete="off"
                   type="number"
                   min="0"
+                  step="any"
                   required
+                  placeholder="0"
                   value={editRate}
                   onChange={(e) => setEditRate(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
@@ -934,7 +1292,9 @@ export default function Billing() {
               </div>
 
               <div>
-                <label htmlFor="billing-edit-qty" className="text-xs font-semibold text-slate-700 block mb-1">Quantity</label>
+                <label htmlFor="billing-edit-qty" className="text-xs font-semibold text-slate-700 block mb-1">
+                  Quantity *
+                </label>
                 <input
                   id="billing-edit-qty"
                   name="quantity"
@@ -943,6 +1303,7 @@ export default function Billing() {
                   min="1"
                   max={editingItem.currentStock}
                   required
+                  placeholder="1"
                   value={editQty}
                   onChange={(e) => setEditQty(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
@@ -955,7 +1316,7 @@ export default function Billing() {
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-600">New Line Total:</span>
                 <span className="font-bold text-slate-900 font-mono text-sm">
-                  ₹{(Number(editRate || 0) * Number(editQty || 1)).toLocaleString('en-IN')}
+                  ₹{((Number(editRate) || 0) * (Number(editQty) || 1)).toLocaleString('en-IN')}
                 </span>
               </div>
 
@@ -979,7 +1340,7 @@ export default function Billing() {
         </div>
       )}
 
-      {/* ── INVOICE VIEWER MODAL (Chrome PDF in-page viewer) ── */}
+      {/* Invoice Viewer Modal */}
       {viewingInvoice && (
         <InvoiceViewerModal sale={viewingInvoice} onClose={() => setViewingInvoice(null)} />
       )}

@@ -1,24 +1,39 @@
 import { getDashboardMetrics, getSalesReport, getProfitLossReport } from '../services/reportService.js';
 import { ProductVariant, Sale } from '../models/index.js';
 import { asyncHandler } from '../utils/ApiError.js';
-import { round2 } from '../utils/helpers.js';
+import { round2, startOfDay, endOfDay } from '../utils/helpers.js';
+
+function resolveBranchId(req) {
+  if (req.user?.isMasterAdmin) {
+    return req.query.branch || null;
+  }
+  return req.user?.branch || null;
+}
+
+function csvCell(val) {
+  let str = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
 
 export const getDashboard = asyncHandler(async (req, res) => {
-  const branchId = req.query.branch || (req.user?.isMasterAdmin ? null : req.user?.branch);
+  const branchId = resolveBranchId(req);
   const data = await getDashboardMetrics(branchId);
   res.json({ success: true, data });
 });
 
 export const getSalesAnalytics = asyncHandler(async (req, res) => {
-  const { from, to, branch } = req.query;
-  const branchId = branch || (req.user?.isMasterAdmin ? null : req.user?.branch);
+  const { from, to } = req.query;
+  const branchId = resolveBranchId(req);
   const data = await getSalesReport({ from, to, branchId });
   res.json({ success: true, data });
 });
 
 export const getProfitLoss = asyncHandler(async (req, res) => {
-  const { from, to, branch } = req.query;
-  const branchId = branch || (req.user?.isMasterAdmin ? null : req.user?.branch);
+  const { from, to } = req.query;
+  const branchId = resolveBranchId(req);
   const data = await getProfitLossReport({ from, to, branchId });
   res.json({ success: true, data });
 });
@@ -31,33 +46,35 @@ export const getInventoryValuation = asyncHandler(async (_req, res) => {
   let totalCost = 0;
   let totalRetail = 0;
 
-  const items = variants.map((v) => {
-    const qty = v.currentStock || 0;
-    const cost = v.avgCost || v.purchaseCost || 0;
-    const retail = v.retailPrice || 0;
-    const totalCostVal = qty * cost;
-    const totalRetailVal = qty * retail;
+  const items = variants
+    .filter((v) => v.product)
+    .map((v) => {
+      const qty = v.currentStock || 0;
+      const cost = v.avgCost || v.purchaseCost || 0;
+      const retail = v.retailPrice || 0;
+      const totalCostVal = qty * cost;
+      const totalRetailVal = qty * retail;
 
-    totalQty += qty;
-    totalCost += totalCostVal;
-    totalRetail += totalRetailVal;
+      totalQty += qty;
+      totalCost += totalCostVal;
+      totalRetail += totalRetailVal;
 
-    return {
-      id: v._id,
-      name: v.product?.name,
-      brand: v.product?.brand?.name,
-      sku: v.sku,
-      sizeMl: v.sizeMl,
-      concentration: v.concentration,
-      stock: qty,
-      minStock: v.minStock,
-      unitCost: round2(cost),
-      unitRetail: round2(retail),
-      totalCostValue: round2(totalCostVal),
-      totalRetailValue: round2(totalRetailVal),
-      potentialProfit: round2(totalRetailVal - totalCostVal),
-    };
-  });
+      return {
+        id: v._id,
+        name: v.product?.name,
+        brand: v.product?.brand?.name,
+        sku: v.sku,
+        sizeMl: v.sizeMl,
+        concentration: v.concentration,
+        stock: qty,
+        minStock: v.minStock,
+        unitCost: round2(cost),
+        unitRetail: round2(retail),
+        totalCostValue: round2(totalCostVal),
+        totalRetailValue: round2(totalRetailVal),
+        potentialProfit: round2(totalRetailVal - totalCostVal),
+      };
+    });
 
   res.json({
     success: true,
@@ -76,23 +93,46 @@ export const getInventoryValuation = asyncHandler(async (_req, res) => {
 
 export const exportSalesCsv = asyncHandler(async (req, res) => {
   const { from, to } = req.query;
+  const branchId = resolveBranchId(req);
   const match = { status: { $ne: 'cancelled' } };
+  if (branchId) match.branch = branchId;
   if (from || to) {
-    match.saleDate = {};
-    if (from) match.saleDate.$gte = new Date(from);
-    if (to) match.saleDate.$lte = new Date(to);
+    const range = {};
+    if (from) {
+      const d = new Date(from);
+      if (!Number.isNaN(d.getTime())) range.$gte = startOfDay(d);
+    }
+    if (to) {
+      const d = new Date(to);
+      if (!Number.isNaN(d.getTime())) range.$lte = endOfDay(d);
+    }
+    if (Object.keys(range).length) match.saleDate = range;
   }
 
   const sales = await Sale.find(match).sort({ saleDate: -1 });
 
-  let csv = 'Invoice No,Date,Customer,Price Type,Subtotal,Discount,Tax,Grand Total,Paid,Balance,Status,Payment Status\n';
+  let csv = 'Invoice No,Date,Customer,Price Type,Subtotal,Discount,Tax,Grand Total,Returned,Paid,Balance,Status,Payment Status\n';
   for (const s of sales) {
-    const d = new Date(s.saleDate).toISOString().slice(0, 10);
-    const disc = (s.itemDiscountTotal || 0) + (s.cartDiscount || 0) + (s.couponDiscount || 0) + (s.loyaltyDiscount || 0);
-    csv += `"${s.invoiceNo}","${d}","${s.customerName || 'Walk-in'}","${s.priceType}",${s.subtotal},${disc},${s.taxTotal},${s.grandTotal},${s.paidAmount},${s.balanceDue},"${s.status}","${s.paymentStatus}"\n`;
+    const d = new Date(s.saleDate || s.createdAt).toISOString().slice(0, 10);
+    const disc = round2((s.itemDiscountTotal || 0) + (s.cartDiscount || 0) + (s.couponDiscount || 0) + (s.loyaltyDiscount || 0));
+    csv += [
+      csvCell(s.invoiceNo),
+      csvCell(d),
+      csvCell(s.customerName || 'Walk-in'),
+      csvCell(s.priceType || 'retail'),
+      round2(s.subtotal || 0),
+      disc,
+      round2(s.taxTotal || 0),
+      round2(s.grandTotal || 0),
+      round2(s.returnedValue || 0),
+      round2(s.paidAmount || 0),
+      round2(s.balanceDue || 0),
+      csvCell(s.status || 'completed'),
+      csvCell(s.paymentStatus || 'paid'),
+    ].join(',') + '\n';
   }
 
-  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="sales_report.csv"');
   res.send(csv);
 });

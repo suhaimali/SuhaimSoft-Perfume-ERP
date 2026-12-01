@@ -1,8 +1,8 @@
+import mongoose from 'mongoose';
 import { Employee, Expense } from '../models/index.js';
 import { ApiError, asyncHandler } from '../utils/ApiError.js';
-import { parsePagination, paged, escapeRegex } from '../utils/helpers.js';
+import { parsePagination, paged, escapeRegex, round2 } from '../utils/helpers.js';
 import { getNextSequence } from '../services/sequenceService.js';
-import { logAudit } from '../services/notificationService.js';
 
 export const getEmployees = asyncHandler(async (req, res) => {
   const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50 });
@@ -13,7 +13,11 @@ export const getEmployees = asyncHandler(async (req, res) => {
     filter.$or = [{ name: rx }, { employeeCode: rx }, { phone: rx }, { email: rx }];
   }
   if (req.query.branch) filter.branch = req.query.branch;
-  if (req.query.status) filter.status = req.query.status;
+  if (req.query.status) {
+    filter.status = req.query.status;
+  } else if (req.query.includeInactive !== 'true') {
+    filter.status = { $nin: ['resigned', 'terminated'] };
+  }
 
   const [employees, total] = await Promise.all([
     Employee.find(filter)
@@ -40,10 +44,10 @@ export const createEmployee = asyncHandler(async (req, res) => {
     phone,
     email,
     address,
-    branch: branch || undefined,
+    branch: branch || req.user?.branch || undefined,
     user: user || undefined,
     joinDate: joinDate ? new Date(joinDate) : new Date(),
-    salary: salary != null ? Number(salary) : 0,
+    salary: salary != null && salary !== '' ? Number(salary) : 0,
     advanceBalance: 0,
     bankAccount,
     emergencyContact,
@@ -58,7 +62,30 @@ export const createEmployee = asyncHandler(async (req, res) => {
 
 export const updateEmployee = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const emp = await Employee.findByIdAndUpdate(id, req.body, { new: true, runValidators: true }).populate('branch user');
+  const { name, jobTitle, department, phone, email, address, branch, user, joinDate, salary, status, bankAccount, idProof, emergencyContact, notes } = req.body;
+
+  const updateData = {};
+  if (name !== undefined) updateData.name = name;
+  if (jobTitle !== undefined) updateData.jobTitle = jobTitle;
+  if (department !== undefined) updateData.department = department;
+  if (phone !== undefined) updateData.phone = phone;
+  if (email !== undefined) updateData.email = email;
+  if (address !== undefined) updateData.address = address;
+  if (joinDate !== undefined) updateData.joinDate = joinDate ? new Date(joinDate) : undefined;
+  if (salary !== undefined && salary !== '') updateData.salary = Math.max(0, Number(salary) || 0);
+  if (status !== undefined) updateData.status = status;
+  if (bankAccount !== undefined) updateData.bankAccount = bankAccount;
+  if (idProof !== undefined) updateData.idProof = idProof;
+  if (emergencyContact !== undefined) updateData.emergencyContact = emergencyContact;
+  if (notes !== undefined) updateData.notes = notes;
+  if (branch !== undefined) {
+    updateData.branch = typeof branch === 'object' ? branch?._id || null : branch || null;
+  }
+  if (user !== undefined) {
+    updateData.user = typeof user === 'object' ? user?._id || null : user || null;
+  }
+
+  const emp = await Employee.findByIdAndUpdate(id, { $set: updateData }, { new: true, runValidators: true }).populate('branch user');
   if (!emp) throw ApiError.notFound('Employee not found');
 
   res.json({ success: true, message: 'Employee details updated successfully', data: { employee: emp } });
@@ -76,89 +103,104 @@ export const recordSalaryPayout = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { month, baseSalary, advanceDeduction, bonus, paymentMethod, reference, notes, recordAsExpense } = req.body;
 
-  const emp = await Employee.findById(id);
-  if (!emp) throw ApiError.notFound('Employee not found');
+  const session = await mongoose.startSession();
+  session.startTransaction();
 
-  const bSal = Number(baseSalary || emp.salary || 0);
-  const advDed = Math.min(Number(advanceDeduction || 0), emp.advanceBalance || 0);
-  const bon = Number(bonus || 0);
-  const netPaid = Math.max(0, bSal - advDed + bon);
+  try {
+    const emp = await Employee.findById(id).session(session);
+    if (!emp) throw ApiError.notFound('Employee not found');
 
-  let expenseRef = null;
-  if (recordAsExpense !== false && netPaid > 0) {
-    const expNumber = await getNextSequence('expensePrefix', 'EXP-');
-    const expense = new Expense({
-      number: expNumber,
-      date: new Date(),
-      category: 'salaries',
-      amount: netPaid,
-      paymentMethod: paymentMethod || 'bank',
-      reference: reference || `SALARY-${emp.employeeCode}-${month}`,
-      payee: emp.name,
-      description: `Salary payout for ${emp.name} (${emp.employeeCode}) for ${month}. Base: ₹${bSal}, Deductions: ₹${advDed}, Bonus: ₹${bon}.`,
-      branch: emp.branch || req.user?.branch,
-      createdBy: req.user?._id,
-    });
-    await expense.save();
-    expenseRef = expense._id;
-  }
+    const payoutMonth = month || new Date().toLocaleString('default', { month: 'long', year: 'numeric' });
+    const bSal = round2(Math.max(0, baseSalary !== undefined && baseSalary !== '' ? Number(baseSalary) : Number(emp.salary || 0)));
+    const bon = round2(Math.max(0, Number(bonus) || 0));
+    const requestedDed = Math.max(0, Number(advanceDeduction) || 0);
+    const advDed = round2(Math.min(requestedDed, emp.advanceBalance || 0, bSal + bon));
+    const netPaid = round2(Math.max(0, bSal - advDed + bon));
 
-  // Deduct advance balance if applicable
-  if (advDed > 0) {
-    emp.advanceBalance = Math.max(0, (emp.advanceBalance || 0) - advDed);
-    let remainingToSettle = advDed;
-    for (const item of emp.borrowHistory) {
-      if (item.status !== 'settled' && remainingToSettle > 0) {
-        const unSettled = item.amount - (item.settledAmount || 0);
-        if (remainingToSettle >= unSettled) {
-          remainingToSettle -= unSettled;
-          item.settledAmount = item.amount;
-          item.status = 'settled';
-        } else {
-          item.settledAmount = (item.settledAmount || 0) + remainingToSettle;
-          item.status = 'partially_deducted';
-          remainingToSettle = 0;
+    let expenseRef = null;
+    if (recordAsExpense !== false && netPaid > 0) {
+      const expNumber = await getNextSequence('expensePrefix', 'EXP-');
+      const expense = new Expense({
+        number: expNumber,
+        date: new Date(),
+        category: 'salaries',
+        amount: netPaid,
+        paymentMethod: paymentMethod || 'bank',
+        reference: reference || `SALARY-${emp.employeeCode}-${payoutMonth}`,
+        payee: emp.name,
+        description: `Salary payout for ${emp.name} (${emp.employeeCode}) for ${payoutMonth}. Base: Rs. ${bSal}, Deductions: Rs. ${advDed}, Bonus: Rs. ${bon}.`,
+        branch: emp.branch || req.user?.branch,
+        createdBy: req.user?._id,
+      });
+      await expense.save({ session });
+      expenseRef = expense._id;
+    }
+
+    // Deduct advance balance oldest-first (FIFO — borrowHistory stores newest at index 0)
+    if (advDed > 0) {
+      emp.advanceBalance = round2(Math.max(0, (emp.advanceBalance || 0) - advDed));
+      let remainingToSettle = advDed;
+      for (let i = emp.borrowHistory.length - 1; i >= 0 && remainingToSettle > 0; i--) {
+        const item = emp.borrowHistory[i];
+        if (item.status !== 'settled') {
+          const unSettled = round2(item.amount - (item.settledAmount || 0));
+          if (remainingToSettle >= unSettled) {
+            remainingToSettle = round2(remainingToSettle - unSettled);
+            item.settledAmount = item.amount;
+            item.status = 'settled';
+          } else {
+            item.settledAmount = round2((item.settledAmount || 0) + remainingToSettle);
+            item.status = 'partially_deducted';
+            remainingToSettle = 0;
+          }
         }
       }
     }
+
+    emp.payrollHistory.unshift({
+      month: payoutMonth,
+      baseSalary: bSal,
+      advanceDeduction: advDed,
+      bonus: bon,
+      netPaid,
+      paymentDate: new Date(),
+      paymentMethod: paymentMethod || 'bank',
+      reference,
+      notes,
+      expenseRef,
+    });
+
+    await emp.save({ session });
+    await session.commitTransaction();
+
+    await emp.populate('branch user');
+
+    res.json({
+      success: true,
+      message: `Salary of Rs. ${netPaid.toLocaleString('en-IN')} paid successfully to ${emp.name}`,
+      data: { employee: emp },
+    });
+  } catch (err) {
+    if (session.inTransaction()) await session.abortTransaction();
+    throw err;
+  } finally {
+    await session.endSession();
   }
-
-  emp.payrollHistory.unshift({
-    month: month || new Date().toLocaleString('default', { month: 'long', year: 'numeric' }),
-    baseSalary: bSal,
-    advanceDeduction: advDed,
-    bonus: bon,
-    netPaid,
-    paymentDate: new Date(),
-    paymentMethod: paymentMethod || 'bank',
-    reference,
-    notes,
-    expenseRef,
-  });
-
-  await emp.save();
-  await emp.populate('branch user');
-
-  res.json({
-    success: true,
-    message: `Salary of ₹${netPaid.toLocaleString('en-IN')} paid successfully to ${emp.name}`,
-    data: { employee: emp },
-  });
 });
 
 export const recordBorrowAdvance = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { amount, date, reason, paymentMethod, notes } = req.body;
 
-  if (!amount || Number(amount) <= 0) {
+  const borrowAmount = round2(Number(amount));
+  if (!Number.isFinite(borrowAmount) || borrowAmount <= 0) {
     throw ApiError.badRequest('Advance borrow amount must be greater than 0');
   }
 
   const emp = await Employee.findById(id);
   if (!emp) throw ApiError.notFound('Employee not found');
 
-  const borrowAmount = Number(amount);
-  emp.advanceBalance = (emp.advanceBalance || 0) + borrowAmount;
+  emp.advanceBalance = round2((emp.advanceBalance || 0) + borrowAmount);
 
   emp.borrowHistory.unshift({
     amount: borrowAmount,
@@ -175,7 +217,7 @@ export const recordBorrowAdvance = asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    message: `Advance borrow of ₹${borrowAmount.toLocaleString('en-IN')} recorded for ${emp.name}`,
+    message: `Advance borrow of Rs. ${borrowAmount.toLocaleString('en-IN')} recorded for ${emp.name}`,
     data: { employee: emp },
   });
 });

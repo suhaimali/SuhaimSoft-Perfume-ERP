@@ -1,6 +1,7 @@
-import { Payment, CashClosing, Customer, Supplier, Branch } from '../models/index.js';
+import mongoose from 'mongoose';
+import { Payment, CashClosing, Customer, Supplier, Branch, Sale, Purchase } from '../models/index.js';
 import { ApiError, asyncHandler } from '../utils/ApiError.js';
-import { parsePagination, paged, dateRange } from '../utils/helpers.js';
+import { parsePagination, paged, dateRange, round2 } from '../utils/helpers.js';
 import { recordCustomerPayment, recordSupplierPayment, calculateDailyCashSummary } from '../services/paymentService.js';
 import { logAudit } from '../services/notificationService.js';
 
@@ -50,7 +51,7 @@ export const createCustomerPayment = asyncHandler(async (req, res) => {
     module: 'payments',
     entityId: payment._id,
     entityRef: payment.number,
-    description: `Received customer payment of ₹${payment.amount} via ${method}`,
+    description: `Received customer payment of Rs. ${payment.amount} via ${method}`,
     req,
   });
 
@@ -80,7 +81,7 @@ export const createSupplierPayment = asyncHandler(async (req, res) => {
     module: 'payments',
     entityId: payment._id,
     entityRef: payment.number,
-    description: `Made supplier payment of ₹${payment.amount} via ${method}`,
+    description: `Made supplier payment of Rs. ${payment.amount} via ${method}`,
     req,
   });
 
@@ -88,14 +89,11 @@ export const createSupplierPayment = asyncHandler(async (req, res) => {
 });
 
 export const getDailyCashPreview = asyncHandler(async (req, res) => {
-  const branchId = req.query.branchId || req.user?.branch;
+  let branchId = req.query.branchId || req.user?.branch;
   if (!branchId) {
-    const defaultBranch = await Branch.findOne({ isDefault: true }) || await Branch.findOne();
+    const defaultBranch = (await Branch.findOne({ isDefault: true })) || (await Branch.findOne());
     if (!defaultBranch) throw ApiError.badRequest('Branch is required');
-    return res.json({
-      success: true,
-      data: await calculateDailyCashSummary({ branchId: defaultBranch._id, date: req.query.date ? new Date(req.query.date) : new Date() }),
-    });
+    branchId = defaultBranch._id;
   }
 
   const summary = await calculateDailyCashSummary({
@@ -108,25 +106,39 @@ export const getDailyCashPreview = asyncHandler(async (req, res) => {
 
 export const submitCashClosing = asyncHandler(async (req, res) => {
   const { branchId, date, openingCash = 0, countedCash, notes } = req.body;
-  if (!branchId || countedCash == null) {
-    throw ApiError.badRequest('Branch and counted physical cash are required');
+  if (countedCash == null || countedCash === '') {
+    throw ApiError.badRequest('Counted physical cash is required');
+  }
+
+  let resolvedBranchId = branchId || req.user?.branch;
+  if (!resolvedBranchId) {
+    const defaultBranch = (await Branch.findOne({ isDefault: true })) || (await Branch.findOne());
+    if (!defaultBranch) throw ApiError.badRequest('Branch is required');
+    resolvedBranchId = defaultBranch._id;
   }
 
   const targetDate = date ? new Date(date) : new Date();
-  const summary = await calculateDailyCashSummary({ branchId, date: targetDate });
+  const summary = await calculateDailyCashSummary({ branchId: resolvedBranchId, date: targetDate });
 
-  const totalExpected = summary.expectedCash + Number(openingCash);
-  const difference = Number(countedCash) - totalExpected;
+  const existing = await CashClosing.findOne({ branch: resolvedBranchId, date: summary.date });
+  if (existing) {
+    throw ApiError.conflict('Daily cash closing for this branch and date has already been submitted');
+  }
+
+  const openNum = round2(Number(openingCash) || 0);
+  const countedNum = round2(Number(countedCash));
+  const totalExpected = round2(summary.expectedCash + openNum);
+  const difference = round2(countedNum - totalExpected);
 
   const closing = new CashClosing({
     date: summary.date,
-    branch: branchId,
-    openingCash: Number(openingCash),
+    branch: resolvedBranchId,
+    openingCash: openNum,
     cashIn: summary.cashIn,
     cashOut: summary.cashOut,
     expensesCash: summary.expensesCash,
     expectedCash: totalExpected,
-    countedCash: Number(countedCash),
+    countedCash: countedNum,
     difference,
     byMethod: summary.byMethod,
     notes,
@@ -154,8 +166,69 @@ export const getCashClosings = asyncHandler(async (req, res) => {
 
 export const deletePayment = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const payment = await Payment.findById(id);
-  if (!payment) throw ApiError.notFound('Payment record not found');
-  await Payment.findByIdAndDelete(id);
-  res.json({ success: true, message: 'Payment record deleted successfully' });
+
+  const session = await mongoose.startSession();
+  session.startTransaction();
+
+  try {
+    const payment = await Payment.findById(id).session(session);
+    if (!payment) throw ApiError.notFound('Payment record not found');
+
+    // Reverse allocations on linked sales/purchases
+    for (const alloc of payment.allocations || []) {
+      if (alloc.sale && alloc.amount > 0) {
+        const sale = await Sale.findById(alloc.sale).session(session);
+        if (sale) {
+          sale.paidAmount = round2(Math.max(0, (sale.paidAmount || 0) - alloc.amount));
+          sale.balanceDue = round2((sale.balanceDue || 0) + alloc.amount);
+          sale.paymentStatus = sale.paidAmount <= 0 ? 'unpaid' : sale.balanceDue <= 0 ? 'paid' : 'partial';
+          await sale.save({ session });
+        }
+      }
+      if (alloc.purchase && alloc.amount > 0) {
+        const po = await Purchase.findById(alloc.purchase).session(session);
+        if (po) {
+          po.paidAmount = round2(Math.max(0, (po.paidAmount || 0) - alloc.amount));
+          po.balanceDue = round2((po.balanceDue || 0) + alloc.amount);
+          po.paymentStatus = po.paidAmount <= 0 ? 'unpaid' : po.balanceDue <= 0 ? 'paid' : 'partial';
+          await po.save({ session });
+        }
+      }
+    }
+
+    // Restore customer / supplier outstanding balances
+    if (payment.kind === 'customer_receipt' && payment.customer) {
+      const customer = await Customer.findById(payment.customer).session(session);
+      if (customer) {
+        customer.outstandingBalance = round2((customer.outstandingBalance || 0) + payment.amount);
+        await customer.save({ session });
+      }
+    } else if (payment.kind === 'supplier_payment' && payment.supplier) {
+      const supplier = await Supplier.findById(payment.supplier).session(session);
+      if (supplier) {
+        supplier.outstandingBalance = round2((supplier.outstandingBalance || 0) + payment.amount);
+        await supplier.save({ session });
+      }
+    }
+
+    await Payment.findByIdAndDelete(id).session(session);
+    await session.commitTransaction();
+    session.endSession();
+
+    await logAudit({
+      user: req.user,
+      action: 'delete_payment',
+      module: 'payments',
+      entityId: id,
+      entityRef: payment.number,
+      description: `Deleted payment ${payment.number} and reversed ledger balances`,
+      req,
+    });
+
+    res.json({ success: true, message: 'Payment record deleted and balances updated' });
+  } catch (err) {
+    await session.abortTransaction();
+    session.endSession();
+    throw err;
+  }
 });

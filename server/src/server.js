@@ -12,9 +12,9 @@ async function bootstrap() {
   try {
     await connectDB();
 
-    // Auto-seed if database has no users yet or autoSeedDemo is on
+    // Auto-seed once on fresh database (never overwrites existing persisted records)
     const userCount = await User.countDocuments();
-    if (userCount === 0 || config.autoSeedDemo) {
+    if (userCount === 0) {
       logger.info('Initializing default data and admin account...');
       await seedDatabase();
     }

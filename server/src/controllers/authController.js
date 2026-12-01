@@ -24,9 +24,11 @@ function signTokens(user) {
 
 export const login = asyncHandler(async (req, res) => {
   const { email, password } = req.body;
-  if (!email || !password) throw ApiError.badRequest('Email and password are required');
+  if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
+    throw ApiError.badRequest('Email and password are required');
+  }
 
-  const user = await User.findOne({ email: email.toLowerCase() })
+  const user = await User.findOne({ email: email.trim().toLowerCase() })
     .select('+passwordHash +tokenVersion +failedLoginCount +lockUntil')
     .populate('role branch');
 
@@ -145,9 +147,10 @@ export const refreshToken = asyncHandler(async (req, res) => {
   let payload;
   try {
     payload = jwt.verify(rToken, config.jwt.refreshSecret);
-  } catch (err) {
+  } catch {
     throw ApiError.unauthorized('Invalid or expired refresh token');
   }
+  if (payload.type !== 'refresh') throw ApiError.unauthorized('Invalid refresh token');
 
   const user = await User.findById(payload.sub).select('+tokenVersion').populate('role');
   if (!user || user.status !== 'active') throw ApiError.unauthorized('User not found or inactive');

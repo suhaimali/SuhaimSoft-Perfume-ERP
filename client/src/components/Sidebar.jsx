@@ -17,9 +17,8 @@ import {
   ShieldCheck,
   LogOut,
   X,
-  ChevronRight,
 } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/useAuth';
 
 export default function Sidebar({ mobileOpen, setMobileOpen }) {
   const { user, can, logout } = useAuth();
@@ -31,7 +30,7 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
         { label: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, perm: 'dashboard:view' },
         { label: 'Quick Billing', path: '/billing', icon: Receipt, perm: 'sales:create' },
         { label: 'Sales & Invoices', path: '/sales', icon: Receipt, perm: 'sales:view' },
-        { label: 'Perfume Clients', path: '/customers', icon: Users, perm: 'customers:view' },
+        { label: 'Customers', path: '/customers', icon: Users, perm: 'customers:view' },
       ],
     },
     {
@@ -73,19 +72,18 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
       )}
 
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 w-64 flex flex-col bg-white border-r border-slate-200 transition-transform duration-300 ease-in-out lg:translate-x-0 ${
-          mobileOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed top-0 bottom-0 left-0 z-50 w-60 flex flex-col bg-white border-r border-slate-200 transition-transform duration-300 ease-in-out lg:translate-x-0 ${mobileOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
       >
-        {/* Brand Header — Clean & Simple */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-          <div className="flex items-center space-x-2.5">
+        {/* Brand Header */}
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 shrink-0">
+          <div className="flex items-center space-x-2.5 min-w-0">
             <img src="/favicon.png" alt="SuhaimSoft" className="w-8 h-8 rounded-lg flex-shrink-0" />
-            <div>
-              <h1 className="font-bold text-sm tracking-tight text-slate-900 font-sans">
+            <div className="min-w-0">
+              <h1 className="font-bold text-sm tracking-tight text-slate-900 font-sans truncate">
                 SuhaimSoft
               </h1>
-              <p className="text-[10px] font-medium text-slate-400">
+              <p className="text-[10px] font-medium text-slate-400 truncate">
                 Perfume ERP
               </p>
             </div>
@@ -94,21 +92,21 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
             type="button"
             aria-label="Close navigation sidebar"
             onClick={() => setMobileOpen(false)}
-            className="lg:hidden p-1 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="lg:hidden p-1.5 rounded-md text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Navigation List */}
-        <nav className="flex-1 px-3 py-3 space-y-3 overflow-y-auto no-scrollbar">
+        {/* Navigation List — compact spacing so all items fit cleanly without bottom clipping */}
+        <nav className="flex-1 px-2.5 py-2 space-y-2 overflow-y-auto">
           {navSections.map((section) => {
             const filteredItems = section.items.filter((item) => !item.perm || can(item.perm));
             if (filteredItems.length === 0) return null;
 
             return (
               <div key={section.title} className="space-y-0.5">
-                <div className="px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wider uppercase text-slate-400">
+                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold tracking-wider uppercase text-slate-400">
                   {section.title}
                 </div>
                 {filteredItems.map((item) => {
@@ -119,21 +117,19 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
                       to={item.path}
                       onClick={() => setMobileOpen(false)}
                       className={({ isActive }) =>
-                        `flex items-center space-x-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
-                          isActive
-                            ? 'bg-slate-100 text-slate-900 font-semibold'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                        `flex items-center space-x-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${isActive
+                          ? 'bg-blue-50 text-blue-700 font-semibold'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                         }`
                       }
                     >
                       {({ isActive }) => (
                         <>
                           <Icon
-                            className={`w-4 h-4 flex-shrink-0 ${
-                              isActive ? 'text-slate-900' : 'text-slate-400'
-                            }`}
+                            className={`w-4 h-4 flex-shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-400'
+                              }`}
                           />
-                          <span>{item.label}</span>
+                          <span className="truncate">{item.label}</span>
                         </>
                       )}
                     </NavLink>
@@ -145,14 +141,14 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
         </nav>
 
         {/* User Profile & Logout */}
-        <div className="p-3 border-t border-slate-100">
-          <div className="flex items-center justify-between px-2 py-1.5 rounded-lg">
-            <div className="flex items-center space-x-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold flex-shrink-0 bg-slate-200 text-slate-700">
-                {user?.name ? user.name.charAt(0).toUpperCase() : 'A'}
+        <div className="p-2.5 border-t border-slate-100 shrink-0 bg-white">
+          <div className="flex items-center justify-between px-2 py-1 rounded-lg">
+            <div className="flex items-center space-x-2 min-w-0">
+              <div className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold flex-shrink-0 bg-slate-200 text-slate-700">
+                {user?.name ? user.name.charAt(0).toUpperCase() : 'U'}
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-semibold truncate text-slate-800">{user?.name || 'Suhaim Ali VP'}</p>
+                <p className="text-xs font-semibold truncate text-slate-800">{user?.name || 'User'}</p>
                 <p className="text-[10px] text-slate-400 truncate">
                   {user?.role?.name || (user?.isMasterAdmin ? 'Administrator' : 'Staff')}
                 </p>
@@ -164,7 +160,7 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
               aria-label="Sign out of account"
               onClick={logout}
               title="Sign Out"
-              className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+              className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
             >
               <LogOut className="w-4 h-4" />
             </button>
